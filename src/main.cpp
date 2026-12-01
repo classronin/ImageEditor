@@ -4,6 +4,7 @@
 #include "core/Clipboard.h"
 #include "core/Document.h"
 #include "core/Matting.h"
+#include "core/ColorKey.h"
 #include "core/History.h"
 #include "core/ImageIo.h"
 #include "core/LayerStyle.h"
@@ -5042,6 +5043,133 @@ int runSelfTest()
         }
 
         {
+            /* 选区抠图：魔棒硬边 + 闭式 matting → 软边 + 去污 */
+            ie::Editor e;
+            e.newDocument(48, 48, ie::Color(0, 0, 0, 0));
+            ie::Image img(48, 48);
+            {
+                uint32_t* p = img.pixels();
+                const uint32_t magenta = 0xffff00ffu;
+                const uint32_t orange = 0xff3ca0ffu;
+                const uint32_t mixed = 0xff9d50ffu;
+                for (int y = 0; y < 48; ++y)
+                    for (int x = 0; x < 48; ++x) {
+                        const bool inner = (x >= 15 && x < 34 && y >= 15 && y < 34);
+                        const bool outer = (x >= 14 && x < 35 && y >= 14 && y < 35);
+                        p[(size_t)y * 48 + (size_t)x] = inner ? orange : (outer ? mixed : magenta);
+                    }
+            }
+            e.doc.addLayerAt(std::move(img), 0, 0, "抠图");
+            const int li = (int)e.doc.layers.size() - 1;
+            e.doc.active = li;
+            const int undo0 = e.hist.undoCount();
+
+            e.applySelectionMatting(2);
+            check(e.hist.undoCount() == undo0, "抠出主体: 没有选区不动、也不记撤销");
+
+            check(e.wandSelect(2, 2, 32, ie::Editor::WandMode::Replace), "抠出主体: 魔棒点中洋红底");
+            check(e.sel.contains(0, 0) && !e.sel.contains(24, 24), "抠出主体: 底被选中、主体没进选区");
+            e.invertSelection();
+            check(e.sel.contains(24, 24) && !e.sel.contains(0, 0), "抠出主体: 反选后主体进选区");
+            const int undo1 = e.hist.undoCount();
+
+            e.applySelectionMatting(2);
+            const uint32_t* q = e.doc.layers[(size_t)li].img.pixels();
+            auto alphaAt = [&](int x, int y) { return (int)((q[(size_t)y * 48 + (size_t)x] >> 24) & 0xffu); };
+            check(alphaAt(24, 24) == 255, "抠出主体: 主体内部仍不透明");
+            check(alphaAt(0, 0) == 0, "抠出主体: 选区外的洋红底被切掉");
+            int soft = 0;
+            for (int y = 14; y < 35; ++y)
+                for (int x = 14; x < 35; ++x) {
+                    const int a = alphaAt(x, y);
+                    if (a > 0 && a < 255) ++soft;
+                }
+            check(soft > 10, "抠出主体: 边缘出软边（0<α<255）");
+            check(e.hist.undoCount() == undo1 + 1, "抠出主体: 记一条撤销");
+            e.undo();
+            const uint32_t* r = e.doc.layers[(size_t)li].img.pixels();
+            check(((r[0] >> 24) & 0xffu) == 255u, "抠出主体: 撤销后恢复不透明");
+
+            /* 一步版：选区当背景，不反选，直接出主体（魔棒属性按钮走的就是这条） */
+            check(e.wandSelect(2, 2, 32, ie::Editor::WandMode::Replace), "抠出主体: 重新点背景");
+            check(e.sel.contains(0, 0) && !e.sel.contains(24, 24), "抠出主体: 这次选区是背景");
+            e.mattingBand = 2;
+            e.matteSelection();
+            const uint32_t* t = e.doc.layers[(size_t)li].img.pixels();
+            const unsigned aIn = (t[(size_t)24 * 48 + 24] >> 24) & 0xffu;
+            const unsigned aOut = (t[0] >> 24) & 0xffu;
+            check(aIn == 255u && aOut == 0u, "抠出主体: 选区是背景时不用先反选");
+        }
+
+        {
+            /* 清除纯色背景：已知 B + 邻近 F 的解析反合成，不进 trimap 也不解方程 */
+            ie::Image img(12, 12);
+            {
+                uint32_t* p = img.pixels();
+                const uint32_t magenta = 0xffff00ffu;   /* B = (1,0,1) */
+                const uint32_t blue = 0xffff0000u;      /* F = (0,0,1) */
+                const uint32_t half = 0xffff007fu;      /* 蓝与洋红各一半 */
+                for (int y = 0; y < 12; ++y)
+                    for (int x = 0; x < 12; ++x) {
+                        uint32_t v = magenta;
+                        if (x >= 4 && x < 8 && y >= 4 && y < 8) v = blue;
+                        else if (x == 3 && y >= 4 && y < 8) v = half;
+                        p[(size_t)y * 12 + (size_t)x] = v;
+                    }
+            }
+            float guess[3] = {0.0f, 0.0f, 0.0f};
+            check(ie::colorKeyGuessBackground(img, guess) && guess[0] > 0.99f && guess[1] < 0.01f &&
+                      guess[2] > 0.99f,
+                  "清除纯色背景: 边框众数猜出洋红底");
+            const float bg[3] = {1.0f, 0.0f, 1.0f};
+            check(ie::colorKeyToAlpha(img, bg, 16), "清除纯色背景: 执行成功");
+            const uint32_t* q = img.pixels();
+            auto alphaAt = [&](int x, int y) { return (int)((q[(size_t)y * 12 + (size_t)x] >> 24) & 0xffu); };
+            check(alphaAt(0, 0) == 0, "清除纯色背景: 背景全透明");
+            check(alphaAt(6, 6) == 255, "清除纯色背景: 主体内部原样不动");
+            const int aHalf = alphaAt(3, 6);
+            check(aHalf > 110 && aHalf < 145, "清除纯色背景: 半混合像素按反合成得半透明");
+            const uint32_t vHalf = q[(size_t)6 * 12 + 3];
+            const int hr = (int)(vHalf & 0xffu), hg = (int)((vHalf >> 8) & 0xffu),
+                      hb = (int)((vHalf >> 16) & 0xffu);
+            check(hr < 25 && hg < 25 && hb > 230, "清除纯色背景: 反解把洋红从颜色里剔掉");
+            ie::colorKeyToAlpha(img, bg, 16);
+            check(alphaAt(6, 6) == 255 && alphaAt(0, 0) == 0 && alphaAt(3, 6) == aHalf,
+                  "清除纯色背景: 重复执行不把主体吃掉");
+        }
+
+        {
+            /* 色相门：纯色底在暗部会偏深，距离超出容差但色相没变，也要算背景；
+               不在 B→F 连线上的前景色则必须保持不透明（不然反解除出脏色） */
+            ie::Image img(20, 20);
+            {
+                uint32_t* p = img.pixels();
+                const uint32_t magenta = 0xffff00ffu;   /* (1,0,1) 色相 300° */
+                const uint32_t darkMag = 0xff960096u;   /* (150,10,150) 同色相、偏暗 */
+                const uint32_t orange = 0xff3ca0ffu;    /* (255,160,60) 主体 */
+                const uint32_t brown = 0xff471a78u;     /* (120,26,71) 贴边的深色前景 */
+                for (int y = 0; y < 20; ++y)
+                    for (int x = 0; x < 20; ++x) {
+                        uint32_t v = magenta;
+                        if (x >= 6 && x < 14 && y >= 6 && y < 14) v = orange;
+                        if (x >= 8 && x < 12 && y >= 8 && y < 12) v = darkMag;
+                        if (y == 6 && x >= 6 && x < 14) v = brown;
+                        p[(size_t)y * 20 + (size_t)x] = v;
+                    }
+            }
+            const float bg2[3] = {1.0f, 0.0f, 1.0f};
+            check(ie::colorKeyToAlpha(img, bg2, 16), "清除纯色背景: 色相门执行成功");
+            const uint32_t* q = img.pixels();
+            auto aAt = [&](int x, int y) { return (int)((q[(size_t)y * 20 + (size_t)x] >> 24) & 0xffu); };
+            check(aAt(9, 9) == 0, "清除纯色背景: 被主体围住的暗洋红也清掉（色相同、距离远）");
+            check(aAt(7, 7) == 255, "清除纯色背景: 洋红以外的前景不受色相门影响");
+            const uint32_t bpx = q[(size_t)6 * 20 + 7];
+            const int br = (int)(bpx & 0xffu), bgc = (int)((bpx >> 8) & 0xffu), bb = (int)((bpx >> 16) & 0xffu);
+            check(bgc < std::max(br, bb) && aAt(7, 6) >= 200,
+                  "清除纯色背景: 贴边深色前景不被反解成绿（残差门挡住除法放大）");
+        }
+
+        {
             ie::Editor e;
             check(!e.composeLines, "构图线: 默认隐藏");
             e.toggleComposeLines();
@@ -7007,8 +7135,11 @@ int runSelfTest()
         for (const auto& s : edit)
             for (const auto& g : gone)
                 if (s == g) noneLeft = false;
-        check(noneLeft, "菜单: 编辑里只剩全选/取消选择/反选（撤销重做剪切复制粘贴删除填充都撤了）");
-        check(edit.size() == 3, "菜单: 编辑恰好三项");
+        check(noneLeft, "菜单: 编辑里只剩全选/取消选择/反选/抠出主体/清除纯色背景（撤销重做剪切复制粘贴删除填充都撤了）");
+        int editReal = 0;
+        for (const auto& s : edit)
+            if (!s.empty() && s != "-") ++editReal;
+        check(editReal == 5, "菜单: 编辑恰好五项");
     }
     {
         ie::shortcuts::resetDefaults();

@@ -21,6 +21,8 @@ enum class Cmd {
     SelectAll,
     Deselect,
     InvertSelection,
+    SelectionMatting,
+    ColorKey,
     NewLayer,
     DuplicateLayer,
     DeleteLayer,

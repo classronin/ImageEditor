@@ -105,6 +105,7 @@ add_executable(ImageEditor WIN32
     src/core/LocalWarp.cpp
     src/core/Document.cpp
     src/core/Matting.cpp
+    src/core/ColorKey.cpp
     src/core/Selection.cpp
     src/core/History.cpp
     src/core/Blend.cpp

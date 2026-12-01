@@ -1,8 +1,9 @@
-﻿#include "nodes/Panels.h"
+#include "nodes/Panels.h"
 #include "nodes/TextSel.h"
 
 #include "app/Editor.h"
 #include "app/SavePath.h"
+#include "core/ColorKey.h"
 #include "core/ImageIo.h"
 #include "core/ClassRonin_QRData.h"
 #include "core/LayerStyle.h"
@@ -189,9 +190,16 @@ public:
                 paintPicker(c, row, rr);
                 continue;
             }
-            if (row.kind != RButton)
+            const int checkX = (row.kind == RCheck) ? checkBoxX(rr, row) : 0;
+            if (row.kind != RButton) {
+                /* 勾选行的标签不越过方块左沿，留 10 px 余量；
+                   方块位置本身已按标签宽度右移，正常不会截断 */
+                const std::string lab = (row.kind == RCheck)
+                                            ? elideTo(row.label, (float)(checkX - rr.x - 10))
+                                            : row.label;
                 drawText(c, (float)(rr.x + 4), (float)(rr.y + (rr.h - (int)lineHeight()) / 2), t.text,
-                         row.label);
+                         lab);
+            }
 
             if (row.kind == RColor) {
                 const Rect box = ctrlRect(rr);
@@ -210,10 +218,10 @@ public:
                 bindRowNum(row, (int)i);
                 num_.paint(c, box, sess_.index == (int)i && num_.editing);
             } else if (row.kind == RCheck) {
-                Rect cb{box.x, box.y + 3, 16, 16};
+                Rect cb{(float)checkX, box.y + 3, 16, 16};
                 stroke(c, cb, t.border, 1.0f, 2.0f);
                 if (row.b && *row.b) fill(c, Rect{cb.x + 4, cb.y + 4, 8, 8}, t.accent, 2.0f);
-                drawText(c, (float)(cb.right() + 8), (float)(box.y + (box.h - (int)lineHeight()) / 2), t.dim,
+                drawText(c, (float)(cb.right() + 10), (float)(box.y + (box.h - (int)lineHeight()) / 2), t.dim,
                          row.b && *row.b ? "开" : "关");
             } else if (row.kind == RText) {
                 const std::string* sp = row.s;
@@ -842,6 +850,14 @@ protected:
         return Rect{x, rr.y + 4, std::max(0, rr.right() - x - 4), 22};
     }
 
+    /* 勾选框的方块起点：默认对齐控件列（x+120），标签更长时整体右移，
+       与文字尾部保持 22 px 空隙——长中文标签不会再压到方块上 */
+    int checkBoxX(const Rect& rr, const Row& row) const
+    {
+        const int need = rr.x + (int)ui::textWidth(row.label) + 22;
+        return std::min(std::max(rr.x + 120, need), std::max(rr.x + 120, rr.right() - 74));
+    }
+
     Rect pickerWheel(const Rect& rr) const
     {
         const int d = rr.h - 16;
@@ -1118,6 +1134,76 @@ public:
 
 private:
     double v_ = 128;
+};
+
+class MattingDialog : public Modal {
+public:
+    explicit MattingDialog(Host& h) : Modal(h, "抠出主体", 340)
+    {
+        okLabel_ = "应用";
+        cancelLabel_ = "取消";
+        okKeepsOpen_ = false;
+        showReset_ = true;
+        addNum("边缘带宽", &band_, 1, 6, 1, 0);
+        addCheck("选区是背景（反向）", &bg_);
+    }
+    void commit() override
+    {
+        host_.ed().mattingBand = (int)std::lround(band_);
+        host_.ed().applySelectionMatting((int)std::lround(band_), bg_);
+    }
+    void doReset() override
+    {
+        band_ = 2;
+        bg_ = true;
+    }
+
+private:
+    double band_ = 2;
+    bool bg_ = true;
+};
+
+/* 纯色背景 → 透明：给分格图、ui 素材这类「背景一块纯色」的图用。
+   不走 trimap/闭式解，直接反解合成方程 C = αF + (1-α)B。 */
+class ColorKeyDialog : public Modal {
+public:
+    explicit ColorKeyDialog(Host& h) : Modal(h, "清除纯色背景", 340)
+    {
+        okLabel_ = "应用";
+        cancelLabel_ = "取消";
+        okKeepsOpen_ = false;
+        showReset_ = true;
+        pickBackground();
+        addColor("背景色", col_);
+        addInt("背景容差", &tol_, 4, 60);
+        addLabel("容差内判背景；容差外 3 px 按反合成求软边，再往里原样保留");
+    }
+    void commit() override
+    {
+        host_.ed().applyColorKey(col_[0], col_[1], col_[2], tol_);
+    }
+    void doReset() override
+    {
+        tol_ = 16;
+        pickBackground();
+    }
+
+private:
+    /* 默认背景色取图层四边的逐通道中位数——比左上角单像素稳 */
+    void pickBackground()
+    {
+        ie::Layer* l = host_.ed().editableLayer();
+        col_[3] = 1.0f;
+        if (!l) return;
+        float bg[3] = {1.0f, 1.0f, 1.0f};
+        if (!ie::colorKeyGuessBackground(l->img, bg)) return;
+        col_[0] = bg[0];
+        col_[1] = bg[1];
+        col_[2] = bg[2];
+    }
+
+    float col_[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    int tol_ = 16;
 };
 
 class BrightContrastDialog : public Modal {
@@ -1618,6 +1704,8 @@ std::unique_ptr<Node> makeNewDialog(Host& host) { return std::make_unique<NewDia
 std::unique_ptr<Node> makeCanvasSizeDialog(Host& host) { return std::make_unique<CanvasSizeDialog>(host); }
 std::unique_ptr<Node> makeImageSizeDialog(Host& host) { return std::make_unique<ImageSizeDialog>(host); }
 std::unique_ptr<Node> makeThresholdDialog(Host& host) { return std::make_unique<ThresholdDialog>(host); }
+std::unique_ptr<Node> makeMattingDialog(Host& host) { return std::make_unique<MattingDialog>(host); }
+std::unique_ptr<Node> makeColorKeyDialog(Host& host) { return std::make_unique<ColorKeyDialog>(host); }
 std::unique_ptr<Node> makeBrightContrastDialog(Host& host) { return std::make_unique<BrightContrastDialog>(host); }
 std::unique_ptr<Node> makeHueDialog(Host& host) { return std::make_unique<HueDialog>(host); }
 std::unique_ptr<Node> makeSaveDialog(Host& host, int closeTabAfter, const std::string& initialPath) { return std::make_unique<SaveDialog>(host, closeTabAfter, initialPath); }

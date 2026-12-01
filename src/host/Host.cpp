@@ -1892,6 +1892,8 @@ void Host::execute(Cmd cmd)
         case Cmd::SelectAll: e.selectAll(); break;
         case Cmd::Deselect: e.deselect(); break;
         case Cmd::InvertSelection: e.invertSelection(); break;
+        case Cmd::SelectionMatting: openDialogNode(ui::makeMattingDialog(*this)); break;
+        case Cmd::ColorKey: openDialogNode(ui::makeColorKeyDialog(*this)); break;
 
         case Cmd::NewLayer: e.addEmptyLayer(); break;
         case Cmd::DuplicateLayer:

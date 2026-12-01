@@ -73,6 +73,8 @@ std::unique_ptr<Node> makeNewDialog(Host& host);
 std::unique_ptr<Node> makeCanvasSizeDialog(Host& host);
 std::unique_ptr<Node> makeImageSizeDialog(Host& host);
 std::unique_ptr<Node> makeThresholdDialog(Host& host);
+std::unique_ptr<Node> makeMattingDialog(Host& host);
+std::unique_ptr<Node> makeColorKeyDialog(Host& host);
 std::unique_ptr<Node> makeBrightContrastDialog(Host& host);
 std::unique_ptr<Node> makeHueDialog(Host& host);
 std::unique_ptr<Node> makeSaveDialog(Host& host, int closeTabAfter = -1, const std::string& initialPath = {});

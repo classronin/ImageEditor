@@ -1,6 +1,7 @@
-﻿#include "app/Editor.h"
+#include "app/Editor.h"
 
 #include "core/Blend.h"
+#include "core/ColorKey.h"
 #include "core/Clipboard.h"
 #include "core/ImageIo.h"
 #include "core/LayerStyle.h"
@@ -785,6 +786,70 @@ void Editor::applyThreshold(int level)
     blend::threshold(l->img, r, level);
     doc.markDirty(cspace.intersect(layerRect(*l)), doc.active);
     afterEdit("阈值");
+}
+
+void Editor::applySelectionMatting(int band, bool selectionIsBackground)
+{
+    if (ft_.active) cancelFreeTransform();
+    if (mw_.active) cancelMeshWarp();
+    Layer* l = editableLayer();
+    if (!l || l->img.empty()) return;
+    const uint8_t* sm = sel.maskPtr();
+    if (!sm) return;
+    const int w = l->img.width();
+    const int h = l->img.height();
+    const int sw = sel.width;
+    const int sh = sel.height;
+    if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
+    if (band < 1) band = 1;
+    if (band > 6) band = 6;
+
+    /* 选区按画布坐标存，用户蒙版按图层坐标存：逐像素平移取样，越界算选中之外。
+       选区当背景时取反（魔棒点背景是最自然的一步），此时不选区的那部分才是要留的主体。 */
+    std::vector<uint8_t> m((size_t)w * (size_t)h, 0);
+    int hit = 0;
+    for (int y = 0; y < h; ++y) {
+        const int cy = y + l->y;
+        if (cy < 0 || cy >= sh) continue;
+        const uint8_t* srow = sm + (size_t)cy * (size_t)sw;
+        uint8_t* drow = m.data() + (size_t)y * (size_t)w;
+        for (int x = 0; x < w; ++x) {
+            const int cx = x + l->x;
+            if (cx < 0 || cx >= sw) continue;
+            const uint8_t v = srow[cx];
+            drow[x] = selectionIsBackground ? (v ? 0 : 255) : v;
+            if (drow[x]) ++hit;
+        }
+    }
+    if (hit <= 0) return;
+
+    hist.record(doc, sel, "抠出主体");
+    l->img.detach();
+    l->uMask = std::move(m);
+    l->uMaskW = w;
+    l->uMaskH = h;
+    doc.applyUserMask(doc.active, band);
+    afterEdit("抠出主体");
+}
+
+void Editor::matteSelection()
+{
+    applySelectionMatting(mattingBand, true);
+}
+
+void Editor::applyColorKey(float r, float g, float b, int tolerance)
+{
+    if (ft_.active) cancelFreeTransform();
+    if (mw_.active) cancelMeshWarp();
+    Layer* l = editableLayer();
+    if (!l || l->img.empty()) return;
+    hist.record(doc, sel, "清除纯色背景");
+    l->img.detach();
+    const float bg[3] = {r, g, b};
+    ie::colorKeyToAlpha(l->img, bg, tolerance);
+    const Rect cspace{0, 0, l->img.width(), l->img.height()};
+    doc.markDirty(cspace.intersect(layerRect(*l)), doc.active);
+    afterEdit("清除纯色背景");
 }
 
 void Editor::applyHueShift(int degrees)

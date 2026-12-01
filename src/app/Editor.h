@@ -45,6 +45,7 @@ public:
     void setMeshDensity(int n);
     bool modified = false;
     imageio::SaveOptions saveOpts;
+    int mattingBand = 2;
     bool pendingFit = true;
     bool composeLines = false;
     void toggleComposeLines()
@@ -117,6 +118,9 @@ public:
     void applyInvert();
     void applyDesaturate();
     void applyThreshold(int level);
+    void applySelectionMatting(int band, bool selectionIsBackground = false);
+    void matteSelection();
+    void applyColorKey(float r, float g, float b, int tolerance);
     void applyHueShift(int degrees);
     void mergeImageLayer();
     void addEmptyLayer();

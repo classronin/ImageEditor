@@ -32,11 +32,18 @@ public:
         p.header("魔棒");
         p.seg(&selMode_, kSelModeItems, 4, &WandTool::setModeV, this, kSelModeIcons);
         p.sliderI("容差", &tolerance_, 0, 255, &WandTool::setTolV, this);
+        p.button("抠出主体", &WandTool::doMatte, this);
+        p.hint("点背景 → 抠出主体", "选区当背景，自动反选并做软边");
     }
 
 private:
     static void setTolV(double v, void* ud) { static_cast<WandTool*>(ud)->tolerance_ = (int)v; }
     static void setModeV(double v, void* ud) { static_cast<WandTool*>(ud)->selMode_ = (int)v; }
+    static void doMatte(void* ud)
+    {
+        WandTool* t = static_cast<WandTool*>(ud);
+        if (t->ed_) t->ed_->matteSelection();
+    }
 
     Editor* ed_ = nullptr;
     int tolerance_ = 32;

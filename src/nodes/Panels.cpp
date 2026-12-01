@@ -131,6 +131,8 @@ bool menuCmdEnabledImpl(Host& host, Cmd cmd)
     if (cmd == Cmd::InvertColors || cmd == Cmd::Desaturate || cmd == Cmd::Threshold ||
         cmd == Cmd::BrightContrast || cmd == Cmd::HueShift)
         return ed.activeHasPixels();
+    if (cmd == Cmd::SelectionMatting) return ed.activeHasPixels() && ed.sel.active;
+    if (cmd == Cmd::ColorKey) return ed.activeHasPixels();
     return true;
 }
 
@@ -149,7 +151,10 @@ const std::vector<MenuDef>& menus()
         {"编辑",
          {{"全选", Cmd::SelectAll},
           {"取消选择", Cmd::Deselect},
-          {"反选", Cmd::InvertSelection}}},
+          {"反选", Cmd::InvertSelection},
+          {"-", Cmd::None},
+          {"抠出主体", Cmd::SelectionMatting},
+          {"清除纯色背景", Cmd::ColorKey}}},
         {"图像",
          {{"图像大小", Cmd::ImageSize},
           {"画布大小", Cmd::CanvasSize},
@@ -182,6 +187,7 @@ const std::vector<MenuItem>& canvasItems()
         {"取消选择", Cmd::Deselect},
         {"全选", Cmd::SelectAll},
         {"反选", Cmd::InvertSelection},
+        {"抠出主体", Cmd::SelectionMatting},
         {"合并图像", Cmd::MergeImage},
         {"图层居中", Cmd::LayerCenter},
         {"变形", Cmd::FreeTransform},
