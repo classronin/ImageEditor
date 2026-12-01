@@ -3,13 +3,17 @@
 #include "app/Editor.h"
 #include "core/Blend.h"
 #include "core/Primaries.h"
+#include "core/TextRender.h"
 #include "host/Commands.h"
 #include "host/Host.h"
 #include "host/Shortcuts.h"
 #include "nodes/ImagePanel.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkData.h"
+#include "include/core/SkImage.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkSamplingOptions.h"
 #include "nodes/Style.h"
 #include "nodes/Widgets.h"
 #include "tools/Tool.h"
@@ -1815,6 +1819,52 @@ protected:
 };
 
 
+namespace {
+
+constexpr int kLayerThumb = 64;
+
+void paintChecker(SkCanvas& c, const Rect& r, int cell)
+{
+    const Theme& t = theme();
+    if (cell <= 0) return;
+    for (int y = 0; y < r.h; y += cell)
+        for (int x = 0; x < r.w; x += cell)
+            fill(c, Rect{r.x + x, r.y + y, std::min(cell, r.w - x), std::min(cell, r.h - y)},
+                 (((x / cell) + (y / cell)) & 1) ? t.checkB : t.checkA);
+}
+
+sk_sp<SkImage> imageToSkia(const Image& im)
+{
+    if (im.empty()) return nullptr;
+    SkImageInfo info = SkImageInfo::Make(im.width(), im.height(), kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+    sk_sp<SkData> data = SkData::MakeWithCopy(im.data(), (size_t)im.width() * (size_t)im.height() * 4);
+    if (!data) return nullptr;
+    return SkImages::RasterFromData(info, data, (size_t)im.width() * 4);
+}
+
+unsigned long long textThumbKey(const Layer& l)
+{
+    unsigned long long h = 1469598103934665603ull;
+    const auto mix = [&h](unsigned long long v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    for (unsigned char ch : l.text.text) mix((unsigned long long)ch + 7u);
+    mix((unsigned long long)(unsigned)l.text.size);
+    mix((unsigned long long)(unsigned)std::lround(l.text.lineSpacing * 64.0f));
+    mix((unsigned long long)(unsigned)std::lround(l.text.x * 64.0f) + 4096ull);
+    mix((unsigned long long)(unsigned)std::lround(l.text.y * 64.0f) + 4096ull);
+    mix(((unsigned long long)l.text.color.r << 24) | ((unsigned long long)l.text.color.g << 16) |
+        ((unsigned long long)l.text.color.b << 8) | (unsigned long long)l.text.color.a);
+    for (const char* p = l.text.font.c_str(); *p; ++p) mix((unsigned long long)(unsigned char)*p + 11u);
+    const SkScalar m[6] = {l.textXf.getScaleX(), l.textXf.getSkewX(),  l.textXf.getTranslateX(),
+                           l.textXf.getSkewY(),  l.textXf.getScaleY(), l.textXf.getTranslateY()};
+    for (int i = 0; i < 6; ++i) mix((unsigned long long)(unsigned)std::lround(m[i] * 4096.0f));
+    return h;
+}
+
+}
+
 class LayerPaneNode : public PaneNode {
 public:
     explicit LayerPaneNode(Host& h) : PaneNode(h, Host::Pane::Layers, "图层") {}
@@ -1868,10 +1918,13 @@ protected:
             Rect r{list.x, list.y + (n - 1 - i) * z.rowH - scroll_, list.w, z.rowH - 2};
             if (r.bottom() < list.y || r.y > list.bottom()) continue;
             if (e.doc.layerSelected(i)) fill(c, r, t.hover, 2.0f);
-            Rect eye{r.x + 4, r.y + (z.rowH - 16) / 2, 16, 16};
+            Rect eye{r.x + 4, r.y + (r.h - 16) / 2, 16, 16};
             stroke(c, eye, t.border, 1.0f, 2.0f);
-            if (l.visible) fill(c, Rect{eye.x + 4, eye.y + 4, 8, 8}, t.accent, 2.0f);            drawText(c, (float)(eye.right() + 6), (float)(r.y + (z.rowH - (int)lineHeight()) / 2),
-                     t.text, l.name);
+            if (l.visible) fill(c, Rect{eye.x + 4, eye.y + 4, 8, 8}, t.accent, 2.0f);
+            const Rect tb{r.x + 26, r.y + (r.h - kLayerThumb) / 2, kLayerThumb, kLayerThumb};
+            paintThumb(c, tb, i, l);
+            drawText(c, (float)(tb.right() + 8),
+                     (float)(tb.y + (kLayerThumb - (int)lineHeight()) / 2), l.visible ? t.text : t.dim, l.name);
         }
         if (dragging_ && dragTo_ >= 0) {
             const int y = list.y + (n - 1 - dragTo_) * z.rowH - scroll_;
@@ -1989,8 +2042,7 @@ protected:
                     if (dragValid_ && dragFrom_ >= 0 && dragFrom_ < cnt) {
                         const std::string& nm = ed.doc.layers[(size_t)dragFrom_].name;
                         const int gw = std::max(z.list.w - 8, 26 + (int)ui::textWidth(nm) + 12);
-                        host_.setLayerDragGhost(Rect{(int)(dragX_ - grabDx_), (int)(dragY_ - grabDy_), gw,
-                                                     z.rowH - 2},
+                        host_.setLayerDragGhost(Rect{(int)(dragX_ - grabDx_), (int)(dragY_ - grabDy_), gw, 28},
                                                 nm);
                     } else {
                         host_.clearLayerDragGhost();
@@ -2072,13 +2124,13 @@ private:
 private:
     struct Zones {
         Rect modeRow, modeBox, opRow, lockRow, buttons, list;
-        int rowH = 30;
+        int rowH = kLayerThumb + 10;
     };
 
     Zones zones() const
     {
         Zones z;
-        z.rowH = 30;
+        z.rowH = kLayerThumb + 10;
         const int x = frame_.x + 8;
         const int w = std::max(0, frame_.w - 16);
         int y = frame_.y + 32;
@@ -2098,6 +2150,93 @@ private:
     {
         const Zones z = zones();
         return Rect{z.buttons.x + ui::layerBtnOffset(i), z.buttons.y, ui::layerBtnW(i), z.buttons.h};
+    }
+
+    struct ThumbEntry {
+        const void* data = nullptr;
+        int w = 0, h = 0, rev = -1;
+        sk_sp<SkImage> img;
+    };
+
+    struct TextEntry {
+        unsigned long long key = 0;
+        bool built = false;
+        SkPath path;
+        SkColor col = 0;
+    };
+
+    const ThumbEntry& thumbAt(int i, const Layer& l)
+    {
+        if ((int)thumbs_.size() <= i) thumbs_.resize((size_t)i + 8);
+        ThumbEntry& e = thumbs_[(size_t)i];
+        if (e.data == (const void*)l.img.data() && e.w == l.img.width() && e.h == l.img.height() &&
+            e.rev == l.pixRev)
+            return e;
+        e.data = (const void*)l.img.data();
+        e.w = l.img.width();
+        e.h = l.img.height();
+        e.rev = l.pixRev;
+        e.img = imageToSkia(makeThumbnail(l.img, kLayerThumb));
+        return e;
+    }
+
+    const TextEntry& textAt(int i, const Layer& l)
+    {
+        if ((int)textThumbs_.size() <= i) textThumbs_.resize((size_t)i + 8);
+        TextEntry& e = textThumbs_[(size_t)i];
+        const unsigned long long key = textThumbKey(l);
+        if (e.built && e.key == key) return e;
+        e.built = true;
+        e.key = key;
+        e.path.reset();
+        SkPath gp;
+        if (textGlyphPath(l.text, gp) && !gp.isEmpty()) {
+            if (l.textXf.isIdentity()) {
+                e.path = gp;
+            } else {
+                SkPath mapped;
+                gp.transform(l.textXf, &mapped);
+                e.path = mapped;
+            }
+        }
+        const Color& col = l.text.color;
+        const float o = std::max(0.0f, std::min(1.0f, l.opacity));
+        const int a = (int)std::lround((float)col.a * o);
+        e.col = SkColorSetARGB((U8CPU)std::max(0, std::min(255, a)), col.r, col.g, col.b);
+        return e;
+    }
+
+    void paintThumb(SkCanvas& c, const Rect& box, int i, const Layer& l)
+    {
+        const Theme& t = theme();
+        fill(c, box, t.surface);
+        paintChecker(c, box, 8);
+        if (l.kind == LayerKind::Text) {
+            const TextEntry& e = textAt(i, l);
+            const SkRect b = e.path.getBounds();
+            if (!e.path.isEmpty() && b.width() > 0.5f && b.height() > 0.5f) {
+                const float k = std::min((float)box.w / b.width(), (float)box.h / b.height());
+                c.save();
+                c.clipRect(SkRect::MakeLTRB((float)box.x, (float)box.y, (float)box.right(), (float)box.bottom()));
+                c.translate((float)box.x + ((float)box.w - b.width() * k) * 0.5f - b.x() * k,
+                            (float)box.y + ((float)box.h - b.height() * k) * 0.5f - b.y() * k);
+                c.scale(k, k);
+                SkPaint p;
+                p.setAntiAlias(true);
+                p.setColor(e.col);
+                c.drawPath(e.path, p);
+                c.restore();
+            }
+        } else {
+            const ThumbEntry& e = thumbAt(i, l);
+            if (e.img) {
+                const float iw = (float)e.img->width(), ih = (float)e.img->height();
+                c.drawImageRect(e.img, SkRect::MakeXYWH((float)box.x + ((float)box.w - iw) * 0.5f,
+                                                        (float)box.y + ((float)box.h - ih) * 0.5f, iw, ih),
+                                SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+            }
+        }
+        stroke(c, Rect{box.x - 1, box.y - 1, box.w + 2, box.h + 2}, t.border, 1.0f);
     }
 
     int buttonIndexAt(int px) const
@@ -2186,6 +2325,8 @@ private:
     bool dragValid_ = false;
     bool dragging_ = false;
     int hoverBtn_ = -1;
+    std::vector<ThumbEntry> thumbs_;
+    std::vector<TextEntry> textThumbs_;
 };
 
 

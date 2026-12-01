@@ -253,6 +253,7 @@ private:
     int lastStructRev_ = -1;
     int lastActiveLayer_ = -1;
     int lastSelCount_ = -1;
+    int lastPixSum_ = -1;
 
     bool imeOn_ = false;
     int imeX_ = -1, imeY_ = -1;

@@ -79,6 +79,8 @@ private:
 
 Image cropRegion(const Image& src, Rect r);
 
+Image makeThumbnail(const Image& src, int box);
+
 Image scaleImage(const Image& src, int nw, int nh);
 
 void copyRegion(Image& dst, const Image& src, Rect r);

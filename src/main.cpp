@@ -8084,6 +8084,114 @@ int runSelfTest()
     }
 
     {
+        Image big(400, 200);
+        big.fillAll(0xff665544u);
+        const Image t1 = makeThumbnail(big, 64);
+        check(t1.width() == 64 && t1.height() == 32, "缩略图: 400×200 等比装进 64 框（64×32）");
+        const uint32_t p0 = t1.pixels()[0];
+        check((p0 & 0xffu) == 0x44u && ((p0 >> 8) & 0xffu) == 0x55u && ((p0 >> 16) & 0xffu) == 0x66u &&
+                  (p0 >> 24) == 255u,
+              "缩略图: 颜色分量不串（R/G/B/A 与源一致）");
+
+        Image tall(100, 400);
+        tall.fillAll(0xff223344u);
+        const Image t2 = makeThumbnail(tall, 64);
+        check(t2.width() == 16 && t2.height() == 64, "缩略图: 竖长图被高度限制（16×64）");
+
+        Image tiny(10, 10);
+        tiny.fillAll(0xff00ff00u);
+        const Image t3 = makeThumbnail(tiny, 64);
+        check(t3.width() == 64 && t3.height() == 64, "缩略图: 小图放大填满 64 框");
+        check(makeThumbnail(Image(), 64).empty(), "缩略图: 空图层不出图");
+
+        Image half(200, 200);
+        uint32_t* hp = half.pixels();
+        for (int y = 0; y < 200; ++y)
+            for (int x = 0; x < 200; ++x)
+                hp[(size_t)y * 200 + (size_t)x] = (x < 100) ? 0xffff0000u : 0x00000000u;
+        const Image t4 = makeThumbnail(half, 64);
+        check((t4.pixels()[5] >> 24) == 255u && (t4.pixels()[58] >> 24) == 0u,
+              "缩略图: 透明区不被相邻不透明像素拖出半透明边");
+    }
+
+    {
+        ie::Host host;
+        host.ed().newDocument(128, 128, ie::Color(0, 0, 0, 0));
+        ie::Image blk(64, 64);
+        blk.fillAll(0xff20c040u);
+        host.ed().doc.addLayerAt(std::move(blk), 0, 0, "绿块");
+        host.ed().doc.active = (int)host.ed().doc.layers.size() - 1;
+
+        auto paneOwn = ie::ui::makeLayerPanel(host);
+        const int PW = 290, PH = 500;
+        const ie::Rect paneArea{0, 0, PW, PH};
+        paneOwn->place(paneArea, paneArea);
+        std::vector<uint32_t> buf((size_t)PW * (size_t)PH, 0);
+        auto can = SkCanvas::MakeRasterDirect(SkImageInfo::MakeN32(PW, PH, kPremul_SkAlphaType), buf.data(),
+                                             PW * 4);
+        paneOwn->paint(*can);
+
+        SkPixmap pm;
+        bool peeked = can->peekPixels(&pm);
+        const SkColor want = SkColorSetARGB(255, 0x40, 0xc0, 0x20);
+        int minx = PW, miny = PH, maxx = -1, maxy = -1, hits = 0, checks = 0;
+        const SkColor ca = SkColorSetARGB(255, 58, 58, 66), cb = SkColorSetARGB(255, 70, 70, 80);
+        for (int y = 0; y < PH && peeked; ++y) {
+            for (int x = 0; x < PW; ++x) {
+                const SkColor px = pm.getColor(x, y);
+                if (px == want) {
+                    ++hits;
+                    minx = std::min(minx, x);
+                    miny = std::min(miny, y);
+                    maxx = std::max(maxx, x);
+                    maxy = std::max(maxy, y);
+                } else if (px == ca || px == cb) {
+                    ++checks;
+                }
+            }
+        }
+        check(hits == 64 * 64, "图层面板: 缩略图按 1:1 画出来（64×64 全中，边框不压像素）");
+        check(maxx - minx + 1 == 64 && maxy - miny + 1 == 64, "图层面板: 缩略图尺寸正好 64×64");
+        check(checks >= 60, "图层面板: 空图层缩略图底下垫了棋盘格");
+    }
+
+    {
+        const std::string fp = textFontPath();
+        if (!fp.empty()) {
+            ie::Host host;
+            host.ed().newDocument(200, 200, ie::Color(0, 0, 0, 0));
+            ie::TextData td;
+            td.text = "缩";
+            td.x = 20.0f;
+            td.y = 20.0f;
+            td.size = 80;
+            td.color = ie::Color(255, 40, 40, 255);
+            host.ed().doc.addTextLayer(td, "文字");
+            host.ed().doc.refreshTextLayers();
+            host.ed().doc.active = (int)host.ed().doc.layers.size() - 1;
+
+            auto paneOwn = ie::ui::makeLayerPanel(host);
+            const int PW = 290, PH = 500;
+            const ie::Rect paneArea{0, 0, PW, PH};
+            paneOwn->place(paneArea, paneArea);
+            std::vector<uint32_t> buf((size_t)PW * (size_t)PH, 0);
+            auto can = SkCanvas::MakeRasterDirect(SkImageInfo::MakeN32(PW, PH, kPremul_SkAlphaType),
+                                                  buf.data(), PW * 4);
+            paneOwn->paint(*can);
+            SkPixmap pm;
+            int red = 0;
+            if (can->peekPixels(&pm)) {
+                for (int y = 0; y < PH; ++y)
+                    for (int x = 0; x < PW; ++x) {
+                        const SkColor px = pm.getColor(x, y);
+                        if (SkColorGetR(px) >= 180 && SkColorGetG(px) <= 90 && SkColorGetB(px) <= 90) ++red;
+                    }
+            }
+            check(red > 40, "图层面板: 文字层缩略图画的是字形轮廓（不是白板）");
+        }
+    }
+
+    {
         check(imageSizeAllowed(8000, 6000), "尺寸闸: 常规大图放行");
         check(!imageSizeAllowed(70000, 10), "尺寸闸: 单边超 65535 拒绝");
         check(!imageSizeAllowed(20000, 20000), "尺寸闸: 面积超 1.34 亿像素拒绝");

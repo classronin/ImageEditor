@@ -127,6 +127,56 @@ Image scaleImage(const Image& src, int nw, int nh)
     return out;
 }
 
+Image makeThumbnail(const Image& src, int box)
+{
+    if (src.empty() || box <= 0) return Image();
+    const int sw = src.width(), sh = src.height();
+    const float fit = std::min((float)box / (float)sw, (float)box / (float)sh);
+    const int tw = std::max(1, std::min(box, (int)std::lround((float)sw * fit)));
+    const int th = std::max(1, std::min(box, (int)std::lround((float)sh * fit)));
+
+    Image out(tw, th);
+    const uint32_t* s = src.pixels();
+    uint32_t* d = out.pixels();
+
+    for (int y = 0; y < th; ++y) {
+        const int sy0 = (int)((long long)y * (long long)sh / (long long)th);
+        int sy1 = (int)((long long)(y + 1) * (long long)sh / (long long)th);
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        const int ny = std::min(4, sy1 - sy0);
+        for (int x = 0; x < tw; ++x) {
+            const int sx0 = (int)((long long)x * (long long)sw / (long long)tw);
+            int sx1 = (int)((long long)(x + 1) * (long long)sw / (long long)tw);
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            const int nx = std::min(4, sx1 - sx0);
+
+            unsigned long long a = 0, r = 0, g = 0, b = 0, n = 0;
+            for (int j = 0; j < ny; ++j) {
+                const int sy = std::min(sh - 1, sy0 + (int)((long long)j * (sy1 - sy0) / ny));
+                for (int i = 0; i < nx; ++i) {
+                    const int sx = std::min(sw - 1, sx0 + (int)((long long)i * (sx1 - sx0) / nx));
+                    const uint32_t v = s[(size_t)sy * (size_t)sw + (size_t)sx];
+                    const unsigned long long al = v >> 24;
+                    a += al;
+                    r += (unsigned long long)(v & 0xff) * al;
+                    g += (unsigned long long)((v >> 8) & 0xff) * al;
+                    b += (unsigned long long)((v >> 16) & 0xff) * al;
+                    ++n;
+                }
+            }
+            const uint32_t pa = (uint32_t)(a / std::max<unsigned long long>(n, 1));
+            uint32_t pr = 0, pg = 0, pb = 0;
+            if (a > 0) {
+                pr = (uint32_t)(r / a);
+                pg = (uint32_t)(g / a);
+                pb = (uint32_t)(b / a);
+            }
+            d[(size_t)y * (size_t)tw + (size_t)x] = (pa << 24) | (pb << 16) | (pg << 8) | pr;
+        }
+    }
+    return out;
+}
+
 void copyRegion(Image& dst, const Image& src, Rect r)
 {
     r = r.clampTo(std::min(dst.width(), src.width()), std::min(dst.height(), src.height()));

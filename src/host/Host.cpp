@@ -676,11 +676,14 @@ void Host::tick()
     {
         Editor& e = ed();
         const int sel = (int)e.doc.selIds.size();
+        int pixSum = 0;
+        for (const auto& l : e.doc.layers) pixSum += l.pixRev;
         if (e.doc.structureRevision() != lastStructRev_ || e.doc.active != lastActiveLayer_ ||
-            sel != lastSelCount_) {
+            sel != lastSelCount_ || pixSum != lastPixSum_) {
             lastStructRev_ = e.doc.structureRevision();
             lastActiveLayer_ = e.doc.active;
             lastSelCount_ = sel;
+            lastPixSum_ = pixSum;
             if (layerPanel_) layerPanel_->markDirty(layerPanel_->frame());
         }
     }
