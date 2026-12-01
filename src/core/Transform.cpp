@@ -292,7 +292,7 @@ Image quadRasterize(const Image& src, Rect srcRect, int oldX, int oldY, const Ve
     outOy = (int)std::floor(minY) - 1;
     const int ow = (int)std::ceil(maxX) - outOx + 1;
     const int oh = (int)std::ceil(maxY) - outOy + 1;
-    if (ow <= 0 || oh <= 0 || ow > 20000 || oh > 20000) return Image();
+    if (ow <= 0 || oh <= 0 || !imageSizeAllowed(ow, oh)) return Image();
 
     Image out(ow, oh);
     const int sw = src.width(), sh = src.height();
@@ -450,6 +450,7 @@ Image xformRasterize(const Image& src, Rect srcRect, const XForm& xf, int oldX, 
     const int ow = (int)std::ceil(maxX) - outOx + 1;
     const int oh = (int)std::ceil(maxY) - outOy + 1;
     if (ow <= 0 || oh <= 0) return Image();
+    if (!imageSizeAllowed(ow, oh)) return Image();
 
     if (fastPreview) return rasterizeNearest(src, srcRect, srcCanvasRect, xf, oldX, oldY, outOx, outOy, ow, oh);
 
@@ -695,7 +696,7 @@ Image meshC1Rasterize(const Image& src, Rect srcRect, int oldX, int oldY, const 
     outOy = (int)std::floor(minY) - 1;
     const int ow = (int)std::ceil(maxX) - outOx + 1;
     const int oh = (int)std::ceil(maxY) - outOy + 1;
-    if (ow <= 0 || oh <= 0 || ow > 20000 || oh > 20000) return Image();
+    if (ow <= 0 || oh <= 0 || !imageSizeAllowed(ow, oh)) return Image();
 
     std::vector<SkPoint> pos, uv;
     pos.reserve((size_t)rs * (size_t)rs * 6u);

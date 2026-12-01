@@ -5,6 +5,15 @@
 
 namespace ie {
 
+constexpr int kMaxImageSide = 65535;
+constexpr long long kMaxImagePixels = 1LL << 27;
+
+inline bool imageSizeAllowed(long long w, long long h)
+{
+    return w > 0 && h > 0 && w <= (long long)kMaxImageSide && h <= (long long)kMaxImageSide &&
+           w * h <= kMaxImagePixels;
+}
+
 struct Rect {
     int x = 0, y = 0, w = 0, h = 0;
 

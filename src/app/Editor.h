@@ -261,6 +261,16 @@ public:
         return SkRect::MakeXYWH((float)(ft_.oldX + ft_.srcRect.x), (float)(ft_.oldY + ft_.srcRect.y),
                                 (float)ft_.srcRect.w, (float)ft_.srcRect.h);
     }
+    int transformLayerCount() const { return (int)ft_.entries.size(); }
+    bool transformClipped() const { return ft_.clipped; }
+
+    void beginLayerMarquee(const Vec2f& p);
+    void updateLayerMarquee(const Vec2f& p);
+    void endLayerMarquee(bool additive);
+    void cancelLayerMarquee() { marquee_ = LayerMarquee{}; }
+    bool layerMarqueeActive() const { return marquee_.active; }
+    Rect layerMarqueeRect() const;
+    int layerMarqueeHitCount() const;
 
 private:
     Vec2i copyOrigin_{0, 0};
@@ -307,7 +317,18 @@ private:
     float snapGuideX_ = -1.0f, snapGuideY_ = -1.0f;
 
 
+    struct FtEntry {
+        int layer = -1;
+        Image base;
+        Rect srcRect;
+        int oldX = 0, oldY = 0;
+        float cx = 0.0f, cy = 0.0f;
+        SkMatrix baseXf;
+        bool isText = false;
+    };
+
     struct FreeTransformState {
+        std::vector<FtEntry> entries;
         int layer = -1;
         Image base;
         Rect srcRect;
@@ -321,6 +342,7 @@ private:
         XForm dragStart;
         bool dragging = false;
         bool previewed = false;
+        bool clipped = false;
         SkRect xfRect{};
         SkMatrix baseXf;
         bool isText = false;
@@ -330,6 +352,13 @@ private:
         double lastQuadMs = 0.0;
     };
     FreeTransformState ft_;
+
+    struct LayerMarquee {
+        bool active = false;
+        Vec2f start{};
+        Vec2f cur{};
+    };
+    LayerMarquee marquee_;
 
     struct MeshStep {
         int idx = -1;
@@ -414,7 +443,10 @@ private:
     void meshApply(bool highQuality);
 
     void transformApply();
+    XForm entryXf(const FtEntry& en) const;
+    Rect entryBBox(const FtEntry& en, bool transformed) const;
     SkMatrix textXfForCurrent() const;
+    SkMatrix textXfForEntry(const SkMatrix& baseXf) const;
 
 public:
 
@@ -502,10 +534,12 @@ public:
 
     void fitIfPending()
     {
-        if (pendingFit && doc.valid()) {
-            view.fit(doc.width, doc.height);
-            pendingFit = false;
-        }
+        if (!pendingFit || !doc.valid()) return;
+        /* 视口没摆好就别算：CanvasNode 尚未 place 时 vpW/vpH 是默认 1×1，
+           fit 会算成 0.01（屏幕上就是 1%），而且会把 pendingFit 消耗掉。 */
+        if (view.vpW < 2.0f || view.vpH < 2.0f) return;
+        view.fit(doc.width, doc.height);
+        pendingFit = false;
     }
 
 private:

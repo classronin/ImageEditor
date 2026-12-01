@@ -45,6 +45,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -937,12 +938,45 @@ int runSelfTest()
         check(host.ed().doc.width == 30 && host.ed().doc.height == 20,
               "快捷键: R 在有选区时裁切到选区（整幅不透明也不空转）");
 
+        /* 选区就是整幅：裁了等于没裁，不能就此一声不响，要退回透明边裁切 */
+        host.ed().newDocument(64, 64, ie::Color(0, 0, 0, 0));
+        host.ed().doc.activeLayer()->img.detach();
+        host.ed().doc.activeLayer()->img.fillRect(ie::Rect{16, 16, 32, 32}, ie::Color(0, 255, 0, 255).packed());
+        host.ed().doc.markAllDirty();
+        host.ed().sel.selectAll();
+        ie::KeyEvent r3;
+        r3.pressed = true;
+        r3.scancode = ie::KeyR;
+        host.dispatchKey(r3);
+        check(host.ed().doc.width == 32 && host.ed().doc.height == 32,
+              "快捷键: 选区是整幅时 R 退回裁透明边（不再无反应）");
+
         host.setTool(7);
         ie::KeyEvent v;
         v.pressed = true;
         v.scancode = ie::KeyV;
         host.dispatchKey(v);
         check(host.activeToolIndex() == 0, "快捷键: 焦点在面板时裸键 V 照样换工具（不只认画布）");
+
+        /* 只有一个标签时关标签：换成空白新标签，不退出、不空转 */
+        host.ed().newDocument(64, 64, ie::Color(255, 255, 255, 255));
+        host.ed().title = "only.png";
+        host.ed().modified = false;
+        host.promptCloseTab(host.activeTabIndex());
+        check(host.tabCount() == 1 && host.ed().doc.width == 1280 && host.ed().title == "无标题" &&
+                  host.ed().filePath.empty(),
+              "标签: 关掉唯一一个标签换成空白新标签（不是没反应）");
+        check(host.ed().pendingFit, "标签: 新标签的「适合窗口」先压着，视口没就绪不动手");
+        host.ed().view.vpW = 1000.0f;
+        host.ed().view.vpH = 800.0f;
+        host.ed().fitIfPending();
+        check(host.ed().view.zoom > 0.5f, "标签: 新标签缩放是几十个百分点，不是 1%");
+
+        host.ed().newDocument(64, 64, ie::Color(0, 0, 0, 255));
+        host.ed().modified = true;
+        host.promptCloseTab(host.activeTabIndex());
+        check(host.tabCount() == 1 && host.ed().doc.width == 64,
+              "标签: 唯一标签有改动时先问保存，不直接关");
     }
 
     {
@@ -2826,6 +2860,31 @@ int runSelfTest()
         e2.doc.markAllDirty();
         e2.trimCanvas();
         check(e2.doc.width == 32 && e2.doc.height == 32, "trim: 透明边自动裁切");
+
+        /* 打开普通 png（四周全透明）后按 R 必须当场裁掉透明边，不能要求先存成 ora 再打开 */
+        Image probe(64, 64);
+        for (int y = 22; y < 42; ++y)
+            for (int x = 22; x < 42; ++x)
+                probe.pixels()[(size_t)y * 64 + (size_t)x] = Color(255, 0, 0, 255).packed();
+        imageio::SaveOptions probeOpt;
+        const std::string probePath = "trim_probe.png";
+        check(imageio::save(probePath, probe, probeOpt), "trim: 造一张 64×64、中心 20×20 的透明边 png");
+        {
+            Editor e4;
+            check(e4.open(probePath), "trim: 打开这张 png");
+            e4.trimCanvas();
+            check(e4.doc.width == 20 && e4.doc.height == 20,
+                  "trim: 刚打开的 png 直接按 R 就裁到 20×20（不需要先存 ora 再打开）");
+            const std::string oraPath = "trim_probe.ora";
+            check(e4.saveTo(oraPath), "trim: 再存成 ora");
+            Editor e5;
+            check(e5.open(oraPath), "trim: 打开这个 ora");
+            e5.trimCanvas();
+            check(e5.doc.width == 20 && e5.doc.height == 20,
+                  "trim: ora 打开后按 R 也裁到 20×20（两条路必须一致）");
+            std::remove(oraPath.c_str());
+        }
+        std::remove(probePath.c_str());
     }
 
     {
@@ -7881,6 +7940,212 @@ int runSelfTest()
         check(!h.layerGhostOn(), "ghost: 松手就清掉");
     }
 
+    {
+        auto art = [](int w, int hh, uint32_t c) {
+            Image im(w, hh);
+            im.detach();
+            for (size_t i = 0; i < (size_t)w * hh; ++i) im.pixels()[i] = c;
+            return im;
+        };
+        Editor m;
+        m.newDocument(400, 400, Color(0, 0, 0, 0));
+        m.doc.addLayerAt(art(40, 40, 0xff102030u), 40, 40, "A");
+        m.doc.addLayerAt(art(40, 40, 0xff203040u), 300, 300, "B");
+        const int aIdx = (int)m.doc.layers.size() - 2;
+        const int bIdx = (int)m.doc.layers.size() - 1;
+        const int ax0 = m.doc.layers[(size_t)aIdx].x, ay0 = m.doc.layers[(size_t)aIdx].y;
+        const int bx0 = m.doc.layers[(size_t)bIdx].x, by0 = m.doc.layers[(size_t)bIdx].y;
+
+        m.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        m.updateLayerMarquee(Vec2f{120.0f, 120.0f});
+        check(m.layerMarqueeActive() && m.layerMarqueeHitCount() == 1, "marquee: 拖动中实时报出框到几层");
+        m.endLayerMarquee(false);
+        check(m.doc.selectedIndices().size() == 1 && m.doc.active == aIdx, "marquee: 只框住 A 时只选 A");
+        check(!m.layerMarqueeActive(), "marquee: 松手后框选状态清掉");
+
+        m.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        m.updateLayerMarquee(Vec2f{400.0f, 400.0f});
+        m.endLayerMarquee(false);
+        check(m.doc.selectedIndices().size() == 2, "marquee: 框住整幅时 A、B 都在选区里");
+        check(m.doc.active == bIdx, "marquee: 活动层落到最上面那一层");
+
+        m.beginLayerMarquee(Vec2f{380.0f, 380.0f});
+        m.updateLayerMarquee(Vec2f{399.0f, 399.0f});
+        m.endLayerMarquee(false);
+        check(m.doc.selectedIndices().size() == 1 && m.doc.active == bIdx,
+              "marquee: 框在空处只剩原活动层（不会残留多选）");
+
+        m.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        m.updateLayerMarquee(Vec2f{120.0f, 120.0f});
+        m.endLayerMarquee(false);
+        m.beginLayerMarquee(Vec2f{200.0f, 200.0f});
+        m.updateLayerMarquee(Vec2f{399.0f, 399.0f});
+        m.endLayerMarquee(true);
+        check(m.doc.selectedIndices().size() == 2, "marquee: Shift 框选是加选（不清掉先前那层）");
+
+        m.beginLayerMarquee(Vec2f{50.0f, 50.0f});
+        m.endLayerMarquee(false);
+        check(m.doc.selectedIndices().size() == 2, "marquee: 只点一下不拖不动已有选区");
+
+        check(m.beginFreeTransform(aIdx), "xform-multi: 多选状态下能从任意一层进整组变换");
+        check(m.transformLayerCount() == 2, "xform-multi: 变换组里是 A、B 两层");
+        const SkRect fbox = m.transformFrameRect();
+        check(std::fabs(fbox.left() - 40.0f) < 1.5f && std::fabs(fbox.right() - 340.0f) < 1.5f,
+              "xform-multi: 变换框取两层并集（不是只有一层）");
+        m.transformNudge(10.0f, 5.0f);
+        check(m.doc.layers[(size_t)aIdx].x == ax0 + 10 && m.doc.layers[(size_t)aIdx].y == ay0 + 5 &&
+                  m.doc.layers[(size_t)bIdx].x == bx0 + 10 && m.doc.layers[(size_t)bIdx].y == by0 + 5,
+              "xform-multi: 位移同时落到两层");
+        m.commitFreeTransform();
+        check(m.doc.layers[(size_t)aIdx].x == ax0 + 10 && m.doc.layers[(size_t)bIdx].x == bx0 + 10,
+              "xform-multi: 提交后两层都留在新位置");
+        m.undo();
+        check(m.doc.layers[(size_t)aIdx].x == ax0 && m.doc.layers[(size_t)bIdx].x == bx0,
+              "xform-multi: 撤销一步两层一起回原位");
+    }
+
+    {
+        auto art = [](int w, int hh, uint32_t c) {
+            Image im(w, hh);
+            im.detach();
+            for (size_t i = 0; i < (size_t)w * hh; ++i) im.pixels()[i] = c;
+            return im;
+        };
+        Editor s;
+        s.newDocument(600, 600, Color(0, 0, 0, 0));
+        s.doc.addLayerAt(art(40, 40, 0xff102030u), 40, 40, "A");
+        s.doc.addLayerAt(art(40, 40, 0xff203040u), 300, 300, "B");
+        s.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        s.updateLayerMarquee(Vec2f{600.0f, 600.0f});
+        s.endLayerMarquee(false);
+        check(s.doc.selectedIndices().size() == 2 && s.beginFreeTransform(1), "xform-scale: 两层一起进自由变换");
+        s.transformBeginGrab(3, Vec2f{340.0f, 340.0f});
+        s.transformUpdateGrab(Vec2f{490.0f, 490.0f}, false);
+        check(std::fabs(s.transformRotation()) < 1e-4f, "xform-scale: 拉角只缩放不引入旋转");
+        s.commitFreeTransform();
+        const Rect ab = s.doc.layerVisualBounds(1);
+        const Rect bb = s.doc.layerVisualBounds(2);
+        char sb[220];
+        std::snprintf(sb, sizeof sb, "xform-scale: 2 倍后 A 宽 %d（期望 ≈80）B 左 %d（期望 ≈410）", ab.w, bb.x);
+        check(std::abs(ab.w - 80) <= 3 && std::abs(bb.x - 410) <= 3, sb);
+        check(std::abs((bb.x - ab.x) - 520) <= 8, "xform-scale: 两层间距按同一倍率放大（不是各自原地缩放）");
+    }
+
+    {
+        auto art = [](int w, int hh, uint32_t c) {
+            Image im(w, hh);
+            im.detach();
+            for (size_t i = 0; i < (size_t)w * hh; ++i) im.pixels()[i] = c;
+            return im;
+        };
+        Editor r;
+        r.newDocument(400, 400, Color(0, 0, 0, 0));
+        r.doc.addLayerAt(art(20, 40, 0xffff0000u), 100, 100, "A");
+        r.doc.addLayerAt(art(20, 40, 0xff00ff00u), 200, 100, "B");
+        r.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        r.updateLayerMarquee(Vec2f{400.0f, 400.0f});
+        r.endLayerMarquee(false);
+        r.beginFreeTransform(1);
+        r.transformBeginGrab(9, Vec2f{220.0f, 120.0f});
+        r.transformUpdateGrab(Vec2f{160.0f, 180.0f}, false);
+        check(std::fabs(r.transformRotation() - 1.5707964f) < 1e-3f, "xform-rot: 框外拖动把整组绕公共中心转了 90°");
+        r.commitFreeTransform();
+        const Rect ub = r.doc.layerVisualBounds(1).unite(r.doc.layerVisualBounds(2));
+        char rb[220];
+        std::snprintf(rb, sizeof rb, "xform-rot: 转 90° 后并集 %dx%d（期望 ≈40x120）", ub.w, ub.h);
+        check(std::abs(ub.w - 40) <= 4 && std::abs(ub.h - 120) <= 4, rb);
+    }
+
+    {
+        auto art = [](int w, int hh, uint32_t c) {
+            Image im(w, hh);
+            im.detach();
+            for (size_t i = 0; i < (size_t)w * hh; ++i) im.pixels()[i] = c;
+            return im;
+        };
+        Editor q;
+        q.newDocument(400, 400, Color(0, 0, 0, 0));
+        q.doc.addLayerAt(art(30, 30, 0xff445566u), 60, 60, "A");
+        q.doc.addLayerAt(art(30, 30, 0xff667788u), 220, 220, "B");
+        const uint32_t ap0 = q.doc.layers[1].img.pixels()[0];
+        q.beginLayerMarquee(Vec2f{0.0f, 0.0f});
+        q.updateLayerMarquee(Vec2f{400.0f, 400.0f});
+        q.endLayerMarquee(false);
+        q.beginFreeTransform(1);
+        q.transformBeginGrab(3, Vec2f{250.0f, 250.0f});
+        q.transformUpdateGrab(Vec2f{320.0f, 320.0f}, false);
+        q.cancelFreeTransform();
+        check(q.doc.layers[1].x == 60 && q.doc.layers[1].y == 60 && q.doc.layers[2].x == 220 &&
+                  q.doc.layers[2].y == 220,
+              "xform-cancel: 取消后两层原点都回到变换前");
+        check(q.doc.layers[1].img.pixels()[0] == ap0 && q.doc.layers[1].img.width() == 30,
+              "xform-cancel: 取消后像素逐字节复原（不是留着缩放结果）");
+        check(!q.transformMoved() && !q.transforming(), "xform-cancel: 取消后变换状态整体清掉");
+    }
+
+    {
+        check(imageSizeAllowed(8000, 6000), "尺寸闸: 常规大图放行");
+        check(!imageSizeAllowed(70000, 10), "尺寸闸: 单边超 65535 拒绝");
+        check(!imageSizeAllowed(20000, 20000), "尺寸闸: 面积超 1.34 亿像素拒绝");
+        check(!imageSizeAllowed(0, 100), "尺寸闸: 零边拒绝");
+
+        Image big(400, 300);
+        big.detach();
+        for (size_t i = 0; i < (size_t)400 * 300; ++i) big.pixels()[i] = 0xff224466u;
+        int ox = 0, oy = 0;
+        const XForm huge{200.0f, 150.0f, 60.0f, 60.0f, 0.0f};
+        const Image refused = xformRasterize(big, Rect{0, 0, 400, 300}, huge, 0, 0, ox, oy);
+        check(refused.empty(), "尺寸闸: 60 倍缩放的光栅化被拒绝（不申请 24000×18000 的缓冲）");
+
+        Editor z;
+        z.newDocument(400, 300, Color(0, 0, 0, 0));
+        z.doc.addLayerAt(big, 20, 20, "大层");
+        z.beginFreeTransform(1);
+        z.transformBeginGrab(3, Vec2f{420.0f, 320.0f});
+        z.transformUpdateGrab(Vec2f{42000.0f, 32000.0f}, false);
+        const Rect zb = z.doc.layerVisualBounds(1);
+        const long long zarea = (long long)zb.w * (long long)zb.h;
+        char zs[220];
+        std::snprintf(zs, sizeof zs, "尺寸闸: 死拉也被夹在容积预算内（%dx%d = 上限的 %.0f%%）", zb.w, zb.h,
+                      100.0 * (double)zarea / (double)kMaxImagePixels);
+        check(!z.doc.layers[1].img.empty() && zarea <= kMaxImagePixels && zb.w > 400, zs);
+        check(!z.transformClipped(), "尺寸闸: 夹在预算内时不算「到顶」，工具条不报错");
+        z.cancelFreeTransform();
+        check(z.doc.layers[1].img.width() == 400 && z.doc.layers[1].x == 20, "尺寸闸: 取消后大层原样回来");
+    }
+
+    {
+        std::vector<uint8_t> z;
+        auto put16 = [&](uint16_t v) {
+            z.push_back((uint8_t)(v & 0xff));
+            z.push_back((uint8_t)(v >> 8));
+        };
+        auto put32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i) z.push_back((uint8_t)((v >> (8 * i)) & 0xff));
+        };
+        const std::string xml = "<image version=\"0.0.4\" w=\"200000\" h=\"200000\" />";
+        const std::string nm = "stack.xml";
+        put32(0x04034b50u); put16(20); put16(0); put16(0); put16(0); put16(0); put32(0);
+        put32((uint32_t)xml.size()); put32((uint32_t)xml.size()); put16((uint16_t)nm.size()); put16(0);
+        z.insert(z.end(), nm.begin(), nm.end());
+        z.insert(z.end(), xml.begin(), xml.end());
+        const size_t cdPos = z.size();
+        put32(0x02014b50u); put16(20); put16(20); put16(0); put16(0); put16(0); put16(0); put32(0);
+        put32((uint32_t)xml.size()); put32((uint32_t)xml.size()); put16((uint16_t)nm.size()); put16(0); put16(0);
+        put16(0); put16(0); put32(0); put32(0);
+        z.insert(z.end(), nm.begin(), nm.end());
+        const uint32_t cdSize = (uint32_t)(z.size() - cdPos);
+        put32(0x06054b50u); put16(0); put16(0); put16(1); put16(1); put32(cdSize); put32((uint32_t)cdPos); put16(0);
+
+        const std::string probe = "ora_guard_probe.ora";
+        check(imageio::writeBytes(probe, z), "ora 闸: 探针 ORA 落盘");
+        Document zd;
+        const bool loaded = ora::load(probe, zd);
+        check(!loaded, "ora 闸: stack.xml 声称 200000×200000 的画布被拒绝");
+        check(ora::lastError().find("尺寸") != std::string::npos, "ora 闸: 拒绝理由写的是尺寸上限");
+        std::remove(probe.c_str());
+    }
+
     std::printf("\n%s（失败 %d 项）\n", g_failures ? "自检未通过" : "全部自检通过", g_failures);
     return g_failures ? 1 : 0;
 }
@@ -8246,8 +8511,28 @@ int runApp(int argc, char** argv)
 
 }
 
-int main(int argc, char** argv) { return runApp(argc, argv); }
+int runAppGuarded(int argc, char** argv)
+{
+    try {
+        return runApp(argc, argv);
+    } catch (const std::bad_alloc&) {
+#ifdef _WIN32
+        MessageBoxW(nullptr,
+                    L"内存不足：这次操作需要的图像缓冲区超出了可用内存，已中止。\n请缩小画布/图层尺寸或减少同时变换的图层后再试。",
+                    L"ImageEditor", MB_OK | MB_ICONERROR);
+#endif
+        return 2;
+    } catch (const std::exception&) {
+#ifdef _WIN32
+        MessageBoxW(nullptr, L"程序遇到未处理的异常，已中止。请重新打开文件；如果反复出现，把该文件发给我。",
+                    L"ImageEditor", MB_OK | MB_ICONERROR);
+#endif
+        return 3;
+    }
+}
+
+int main(int argc, char** argv) { return runAppGuarded(argc, argv); }
 
 #ifdef _WIN32
-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) { return runApp(__argc, __argv); }
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) { return runAppGuarded(__argc, __argv); }
 #endif

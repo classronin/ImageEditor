@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -69,6 +70,16 @@ struct Chain {
 bool toRgba8(VipsImage* in, Image& out)
 {
     Chain a, b, c, d, icc;
+
+    const int inW = vips_image_get_width(in);
+    const int inH = vips_image_get_height(in);
+    if (!imageSizeAllowed(inW, inH)) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "图像尺寸超出上限（%d×%d，每边 ≤ %d 且 ≤ %lld 像素）", inW, inH,
+                      kMaxImageSide, kMaxImagePixels);
+        fail(buf);
+        return false;
+    }
 
     if (vips_autorot(in, &a.img, nullptr)) {
         failVips("读取图像方向失败");
@@ -224,6 +235,11 @@ bool exists(const std::string& path)
 bool init()
 {
     if (g_inited) return true;
+#ifdef _WIN32
+    _wputenv_s(L"VIPS_MAX_COORD", L"100000");
+#else
+    setenv("VIPS_MAX_COORD", "100000", 1);
+#endif
     if (vips_init("ImageEditor")) {
         failVips("vips 初始化失败");
         return false;

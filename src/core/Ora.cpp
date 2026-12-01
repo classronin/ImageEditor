@@ -132,6 +132,10 @@ bool writeZip(const std::string& path, const std::vector<ZipEntry>& entries)
 
 bool readZip(const std::vector<uint8_t>& b, std::vector<ZipEntry>& out)
 {
+    constexpr uint32_t kMaxEntryOut = 512u * 1024u * 1024u;
+    constexpr uint64_t kMaxTotalOut = 2ull * 1024ull * 1024ull * 1024ull;
+    uint64_t totalOut = 0;
+
     if (b.size() < 22) return false;
     int64_t eocd = -1;
     for (int64_t i = (int64_t)b.size() - 22; i >= 0; --i) {
@@ -167,6 +171,9 @@ bool readZip(const std::vector<uint8_t>& b, std::vector<ZipEntry>& out)
 
         ZipEntry e;
         e.name = std::move(name);
+        if (usize > kMaxEntryOut) continue;
+        totalOut += (uint64_t)usize;
+        if (totalOut > kMaxTotalOut) return false;
         if (method == 0) {
             e.data.assign(b.begin() + (ptrdiff_t)dpos, b.begin() + (ptrdiff_t)(dpos + csize));
         } else if (method == 8) {
@@ -642,6 +649,10 @@ bool load(const std::string& path, Document& doc)
     }
     if (w <= 0 || h <= 0) {
         fail("ORA 缺少有效的画布尺寸");
+        return false;
+    }
+    if (!imageSizeAllowed(w, h)) {
+        fail("ORA 画布尺寸超出上限（每边 ≤ 65535 且 ≤ 1.34 亿像素）");
         return false;
     }
 

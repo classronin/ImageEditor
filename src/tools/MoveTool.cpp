@@ -56,6 +56,7 @@ public:
             return CursorShape::Arrow;
         }
         if (ed_ && ed_->localWarpActive()) return CursorShape::Cross;
+        if (marquee_) return CursorShape::Cross;
         if (ed_ && ed_->transforming()) {
             const int g = grabAt(*ed_, in.mouse);
             switch (g) {
@@ -71,7 +72,7 @@ public:
     }
     bool busy() const override
     {
-        return dragging_ || (ed_ && (ed_->transforming() || ed_->meshWarpActive()));
+        return dragging_ || marquee_ || (ed_ && (ed_->transforming() || ed_->meshWarpActive()));
     }
     bool acceptsButton(int b) const override
     {
@@ -109,7 +110,9 @@ public:
     void onLeave(Editor& e) override
     {
         if (dragging_) e.endMove();
+        if (marquee_) e.cancelLayerMarquee();
         dragging_ = false;
+        marquee_ = false;
         started_ = false;
         ed_ = nullptr;
     }
@@ -162,7 +165,13 @@ public:
         }
 
         const Vec2i ip = ip0;
-        if (!e.beginMoveAt(ip.x, ip.y, in.ctrl)) return;
+        if (!e.beginMoveAt(ip.x, ip.y, in.ctrl)) {
+            e.beginLayerMarquee(e.canvasImage(in.mouse.x, in.mouse.y));
+            marquee_ = true;
+            dragging_ = false;
+            started_ = false;
+            return;
+        }
 
         duplicate_ = in.alt;
         start_ = e.canvasImage(in.mouse.x, in.mouse.y);
@@ -183,6 +192,11 @@ public:
         if (e.transforming()) {
             if (btn != 0 || !e.transformDragging()) return;
             e.transformUpdateGrab(e.canvasImage(in.mouse.x, in.mouse.y), in.shift);
+            return;
+        }
+        if (marquee_) {
+            if (btn != 0) return;
+            e.updateLayerMarquee(e.canvasImage(in.mouse.x, in.mouse.y));
             return;
         }
         if (!dragging_ || btn != 0) return;
@@ -223,6 +237,11 @@ public:
             e.transformEndGrab();
             return;
         }
+        if (marquee_) {
+            e.endLayerMarquee(in.shift);
+            marquee_ = false;
+            return;
+        }
         if (!dragging_) return;
         const int pressHit = e.movePressHit();
         const Vec2i off = e.moveOffset();
@@ -239,6 +258,13 @@ public:
 
     void onKey(Editor& e, const InputFrame& in) override
     {
+        if (marquee_) {
+            if (in.key == KeyEsc) {
+                e.cancelLayerMarquee();
+                marquee_ = false;
+            }
+            return;
+        }
         if (e.meshWarpActive()) {
             if (in.key == KeyEnter) {
                 e.commitMeshWarp();
@@ -325,9 +351,29 @@ public:
             p.header("自由变换");
             char buf[128];
             const float deg = e.transformRotation() * 180.0f / kPi;
-            std::snprintf(buf, sizeof(buf), "旋转 %.1f°", deg);
+            const int n = e.transformLayerCount();
+            if (e.transformClipped())
+                std::snprintf(buf, sizeof(buf), "已到尺寸上限，再拉不再放大");
+            else if (n > 1)
+                std::snprintf(buf, sizeof(buf), "%d 层 · 旋转 %.1f°", n, deg);
+            else
+                std::snprintf(buf, sizeof(buf), "旋转 %.1f°", deg);
             p.label(buf);
             return;
+        }
+        if (marquee_ && e.layerMarqueeActive()) {
+            p.header("框选图层");
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "框到 %d 层", e.layerMarqueeHitCount());
+            p.label(buf);
+            return;
+        }
+        const int selN = (int)e.doc.selectedIndices().size();
+        if (selN >= 2) {
+            p.header("多选图层");
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "已选 %d 层 · 拖任意一层整组移动", selN);
+            p.label(buf);
         }
     }
 
@@ -341,7 +387,36 @@ public:
             paintLocalWarp(dl, e, v, in);
             return;
         }
-        if (!e.transforming()) return;
+        if (!e.transforming()) {
+            if (marquee_ && e.layerMarqueeActive()) {
+                const int W = e.doc.width, H = e.doc.height;
+                const Rect r = e.layerMarqueeRect();
+                const Vec2f a = v.toScreen((float)r.x, (float)r.y, W, H);
+                const Vec2f b = v.toScreen((float)r.right(), (float)r.bottom(), W, H);
+                const Vec2f c0{a.x, a.y}, c1{b.x, a.y}, c2{b.x, b.y}, c3{a.x, b.y};
+                dl->line(a.x, a.y, b.x, a.y, IE_COL32(0, 0, 0, 120), 1.0f, false);
+                dl->line(b.x, a.y, b.x, b.y, IE_COL32(0, 0, 0, 120), 1.0f, false);
+                dl->line(b.x, b.y, a.x, b.y, IE_COL32(0, 0, 0, 120), 1.0f, false);
+                dl->line(a.x, b.y, a.x, a.y, IE_COL32(0, 0, 0, 120), 1.0f, false);
+                const float dash = 5.0f, gap = 4.0f;
+                auto dashes = [&](const Vec2f& p0, const Vec2f& p1) {
+                    const float dx = p1.x - p0.x, dy = p1.y - p0.y;
+                    const float len = std::hypot(dx, dy);
+                    if (len <= 0.5f) return;
+                    const float ux = dx / len, uy = dy / len;
+                    for (float t = 0.0f; t < len; t += dash + gap) {
+                        const float e1 = std::min(len, t + dash);
+                        dl->line(p0.x + ux * t, p0.y + uy * t, p0.x + ux * e1, p0.y + uy * e1,
+                                IE_COL32(255, 255, 255, 235), 1.0f, false);
+                    }
+                };
+                dashes(c0, c1);
+                dashes(c1, c2);
+                dashes(c2, c3);
+                dashes(c3, c0);
+            }
+            return;
+        }
         const int W = e.doc.width, H = e.doc.height;
         Vec2f cq[4];
         e.transformQuad(cq);
@@ -518,6 +593,7 @@ private:
     bool dragging_ = false;
     bool started_ = false;
     bool duplicate_ = false;
+    bool marquee_ = false;
     Vec2f start_{};
 
     static int grabAt(const Editor& e, const Vec2f& m)

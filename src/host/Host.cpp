@@ -451,6 +451,8 @@ void Host::relayout()
     const Size v = viewSize();
     root_->place(Rect{0, 0, v.w, v.h}, Rect{0, 0, v.w, v.h});
     root_->reflow();
+    /* 画布位置定下来后 view.vpW/vpH 才是真的，压着的「适合窗口」在这里结账 */
+    ed().fitIfPending();
     compositor_.invalidateAll(Rect{0, 0, v.w, v.h});
 }
 
@@ -1296,14 +1298,18 @@ void Host::copyLayerToTab(int tab)
 void Host::requestCloseTab(int index)
 {
     if (index < 0 || index >= (int)tabs_.size()) return;
-    if (tabs_.size() <= 1) return;
     if (tabs_[(size_t)index]->modified) return;
 
     const bool wasActive = (index == activeTab_);
     if (wasActive) tools_[(size_t)activeTool_]->onLeave(*tabs_[(size_t)index]);
 
     tabs_.erase(tabs_.begin() + index);
-    if (tabs_.empty()) { running_ = false; return; }
+    if (tabs_.empty()) {
+        /* 最后一个标签也能关：关完补一个空白标签，程序不跟着退出 */
+        activeTab_ = -1;
+        addTab();
+        return;
+    }
 
     if (index < activeTab_) --activeTab_;
     else if (activeTab_ >= (int)tabs_.size()) activeTab_ = (int)tabs_.size() - 1;
@@ -1321,12 +1327,15 @@ void Host::nextTab()
 
 void Host::afterTabChanged()
 {
-    canvas_->setEditor(&ed());
-    canvas_->setTool(&tool());
+    /* 自检里没有窗口/画布（Host 只建了 tools 和一个 Editor），这里必须能空过 */
+    if (canvas_) {
+        canvas_->setEditor(&ed());
+        canvas_->setTool(&tool());
+    }
     ed().fitIfPending();
-    canvas_->syncDocument();
-    compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
-    window_->setTitle(ed().title + " - ImageEditor");
+    if (canvas_) canvas_->syncDocument();
+    if (root_) compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
+    if (window_) window_->setTitle(ed().title + " - ImageEditor");
 }
 
 int Host::zoomPercent() const
@@ -1431,7 +1440,7 @@ void Host::saveDialog(int closeTabAfter, const std::string& initialPath)
 void Host::promptCloseTab(int index)
 {
     if (index < 0 || index >= (int)tabs_.size()) return;
-    if (tabs_.size() > 1 && tabs_[(size_t)index]->modified)
+    if (tabs_[(size_t)index]->modified)
         openDialogNode(ui::makeCloseDialog(*this, index));
     else
         requestCloseTab(index);
@@ -1913,10 +1922,19 @@ void Host::execute(Cmd cmd)
         case Cmd::ImageSize: openDialogNode(ui::makeImageSizeDialog(*this)); break;
         case Cmd::Shortcuts: openDialogNode(ui::makeShortcutsDialog(*this)); break;
         case Cmd::CanvasSize: openDialogNode(ui::makeCanvasSizeDialog(*this)); break;
-        case Cmd::TrimCanvas:
-            if (e.sel.active && !e.sel.bounds().empty()) e.cropToSelection();
-            else e.trimCanvas();
+        case Cmd::TrimCanvas: {
+            /* 有选区先按选区裁；选区就是整幅时裁了等于没裁，必须退回透明边裁切，
+               否则 R 一声不响什么都不做（打开一张图直接按 R 就是这个死胡同）。 */
+            bool cropped = false;
+            if (e.sel.active && !e.sel.bounds().empty()) {
+                const Rect b = e.sel.bounds().intersect(e.doc.boundsRect());
+                cropped = !b.empty() &&
+                          !(b.x == 0 && b.y == 0 && b.w == e.doc.width && b.h == e.doc.height);
+                if (cropped) e.cropToSelection();
+            }
+            if (!cropped) e.trimCanvas();
             break;
+        }
         case Cmd::InvertColors: e.applyInvert(); break;
         case Cmd::Desaturate: e.applyDesaturate(); break;
         case Cmd::Threshold: openDialogNode(ui::makeThresholdDialog(*this)); break;

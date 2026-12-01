@@ -99,6 +99,8 @@ void Editor::newDocument(int w, int h, Color bg)
     hist.reset(doc);
     textSessionActive_ = false;
     textSessionLayerId_ = -1;
+    /* 这里的 fit 只是「先给个值」：新建标签时 CanvasNode 还没 place，view.vpW/vpH 是默认 1×1，
+       算出来会被夹到 0.01（屏幕上 1%）。真正的适合窗口由 pendingFit 在 Host::relayout 里补算。 */
     view.fit(doc.width, doc.height);
     title = "无标题";
     filePath.clear();
@@ -1150,6 +1152,85 @@ void Editor::selectAllLayers()
     doc.selectAll();
 }
 
+void Editor::beginLayerMarquee(const Vec2f& p)
+{
+    if (ft_.active) commitFreeTransform();
+    endMove();
+    marquee_ = LayerMarquee{};
+    marquee_.active = true;
+    marquee_.start = p;
+    marquee_.cur = p;
+}
+
+void Editor::updateLayerMarquee(const Vec2f& p)
+{
+    if (!marquee_.active) return;
+    marquee_.cur = p;
+}
+
+Rect Editor::layerMarqueeRect() const
+{
+    const int x0 = (int)std::floor(std::min(marquee_.start.x, marquee_.cur.x));
+    const int y0 = (int)std::floor(std::min(marquee_.start.y, marquee_.cur.y));
+    const int x1 = (int)std::ceil(std::max(marquee_.start.x, marquee_.cur.x));
+    const int y1 = (int)std::ceil(std::max(marquee_.start.y, marquee_.cur.y));
+    return Rect::fromLTRB(x0, y0, x1, y1);
+}
+
+int Editor::layerMarqueeHitCount() const
+{
+    if (!marquee_.active) return 0;
+    const Rect r = layerMarqueeRect();
+    if (r.empty()) return 0;
+    int n = 0;
+    for (int i = 0; i < (int)doc.layers.size(); ++i) {
+        if (!doc.layers[(size_t)i].visible) continue;
+        const Rect b = doc.layerVisualBounds(i);
+        if (b.empty()) continue;
+        if (b.intersect(r).empty()) continue;
+        ++n;
+    }
+    return n;
+}
+
+void Editor::endLayerMarquee(bool additive)
+{
+    if (!marquee_.active) return;
+    const Rect r = layerMarqueeRect();
+    marquee_ = LayerMarquee{};
+    if (r.w < 1 && r.h < 1) return;
+
+    std::vector<int> hit;
+    for (int i = 0; i < (int)doc.layers.size(); ++i) {
+        if (!doc.layers[(size_t)i].visible) continue;
+        const Rect b = doc.layerVisualBounds(i);
+        if (b.empty()) continue;
+        if (b.intersect(r).empty()) continue;
+        hit.push_back(i);
+    }
+    if (hit.empty()) {
+        if (!additive) doc.selIds.clear();
+        return;
+    }
+
+    std::vector<int> ids;
+    if (additive) {
+        ids = doc.selIds;
+        if (doc.active >= 0 && doc.active < (int)doc.layers.size())
+            ids.push_back(doc.layers[(size_t)doc.active].id);
+    }
+    const int top = hit.back();
+    const int topId = doc.layers[(size_t)top].id;
+    for (int i : hit) {
+        if (i == top) continue;
+        const int id = doc.layers[(size_t)i].id;
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+    }
+    ids.erase(std::remove(ids.begin(), ids.end(), topId), ids.end());
+    doc.selIds = std::move(ids);
+    doc.active = top;
+}
+
 void Editor::moveSelectedLayers(int to)
 {
     const std::vector<int> idx = doc.selectedIndices();
@@ -2072,37 +2153,71 @@ bool Editor::beginFreeTransform(int layer)
     endMove();
     if (ft_.active) commitFreeTransform();
 
-    Layer& l = doc.layers[(size_t)layer];
-    const bool isText = l.kind == LayerKind::Text;
-    if (l.img.empty()) return false;
-    const Rect srcRect = l.img.contentBounds();
-    if (srcRect.empty()) return false;
-    ft_.layer = layer;
-    ft_.base = l.img;
-    ft_.srcRect = srcRect;
-    ft_.oldX = l.x;
-    ft_.oldY = l.y;
-    const SkRect gb = doc.layerDrawBounds(layer);
-    if (!gb.isEmpty()) {
-        ft_.xfRect = gb;
-        ft_.srcRect = Rect{(int)std::floor(gb.left()) - ft_.oldX, (int)std::floor(gb.top()) - ft_.oldY,
-                           std::max(1, (int)std::ceil(gb.width())), std::max(1, (int)std::ceil(gb.height()))};
+    std::vector<int> group{layer};
+    const std::vector<int> selIdx = doc.selectedIndices();
+    if (selIdx.size() >= 2 && doc.layerSelected(layer)) group = selIdx;
+
+    FreeTransformState st;
+    SkRect box{};
+    bool hasBox = false;
+    for (int idx : group) {
+        if (idx < 0 || idx >= (int)doc.layers.size()) continue;
+        Layer& li = doc.layers[(size_t)idx];
+        if (li.img.empty()) continue;
+        FtEntry en;
+        en.layer = idx;
+        en.base = li.img;
+        en.oldX = li.x;
+        en.oldY = li.y;
+        en.baseXf = li.textXf;
+        en.isText = li.kind == LayerKind::Text;
+        Rect src = li.img.contentBounds();
+        const SkRect gb = doc.layerDrawBounds(idx);
+        if (!gb.isEmpty()) {
+            src = Rect{(int)std::floor(gb.left()) - en.oldX, (int)std::floor(gb.top()) - en.oldY,
+                       std::max(1, (int)std::ceil(gb.width())), std::max(1, (int)std::ceil(gb.height()))};
+            if (hasBox) {
+                box = SkRect::MakeLTRB(std::min(box.left(), gb.left()), std::min(box.top(), gb.top()),
+                                       std::max(box.right(), gb.right()), std::max(box.bottom(), gb.bottom()));
+            } else {
+                box = gb;
+                hasBox = true;
+            }
+        }
+        if (src.empty()) continue;
+        en.srcRect = src;
+        en.cx = (float)en.oldX + (float)src.x + (float)src.w * 0.5f;
+        en.cy = (float)en.oldY + (float)src.y + (float)src.h * 0.5f;
+        st.entries.push_back(std::move(en));
     }
-    const float fcx = gb.isEmpty() ? (float)ft_.oldX + (float)ft_.srcRect.x + (float)ft_.srcRect.w * 0.5f
-                                   : gb.centerX();
-    const float fcy = gb.isEmpty() ? (float)ft_.oldY + (float)ft_.srcRect.y + (float)ft_.srcRect.h * 0.5f
-                                   : gb.centerY();
-    ft_.xf = XForm{fcx, fcy, 1.0f, 1.0f, 0.0f};
+    if (st.entries.empty()) return false;
+
+    ft_.layer = layer;
+    for (const FtEntry& en : st.entries) {
+        if (en.layer != layer) continue;
+        ft_.base = en.base;
+        ft_.srcRect = en.srcRect;
+        ft_.oldX = en.oldX;
+        ft_.oldY = en.oldY;
+        ft_.baseXf = en.baseXf;
+        ft_.isText = en.isText;
+        break;
+    }
+    if (!hasBox) {
+        box = SkRect::MakeXYWH((float)(ft_.oldX + ft_.srcRect.x), (float)(ft_.oldY + ft_.srcRect.y),
+                               (float)ft_.srcRect.w, (float)ft_.srcRect.h);
+    }
+    ft_.xfRect = box;
+    ft_.xf = XForm{box.centerX(), box.centerY(), 1.0f, 1.0f, 0.0f};
     ft_.entry = ft_.xf;
     ft_.dragStart = ft_.xf;
-    ft_.isText = isText;
-    ft_.baseXf = l.textXf;
+    ft_.entries = std::move(st.entries);
     ft_.active = true;
     ft_.moved = false;
     ft_.dragging = false;
     ft_.grab = -1;
     doc.active = layer;
-    doc.selIds.clear();
+    if (ft_.entries.size() < 2) doc.selIds.clear();
     return true;
 }
 
@@ -2120,7 +2235,7 @@ void Editor::transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner)
     ft_.dragStart = ft_.xf;
     ft_.dragging = true;
     ft_.lastQuadMs = 0.0;
-    ft_.freeCorner = freeCorner && !ft_.isText && grab >= 1 && grab <= 4;
+    ft_.freeCorner = freeCorner && !ft_.isText && ft_.entries.size() == 1 && grab >= 1 && grab <= 4;
     if (ft_.freeCorner) {
         ft_.freeCornerIdx = grab - 1;
         Vec2f q[4];
@@ -2161,7 +2276,25 @@ void Editor::transformUpdateGrab(const Vec2f& cur, bool shift)
         const float c = std::cos(-n.rot), s = std::sin(-n.rot);
         const float lx = c * (cur.x - n.cx) - s * (cur.y - n.cy);
         const float ly = s * (cur.x - n.cx) + c * (cur.y - n.cy);
-        const float hw = (float)ft_.srcRect.w * 0.5f, hh = (float)ft_.srcRect.h * 0.5f;
+        float hw = (float)ft_.srcRect.w * 0.5f, hh = (float)ft_.srcRect.h * 0.5f;
+        if (!ft_.xfRect.isEmpty()) {
+            hw = ft_.xfRect.width() * 0.5f;
+            hh = ft_.xfRect.height() * 0.5f;
+        }
+        if (hw < 1.0f) hw = 1.0f;
+        if (hh < 1.0f) hh = 1.0f;
+        float maxScale = 16.0f;
+        {
+            double maxArea = 1.0, maxSide = 1.0;
+            for (const FtEntry& en : ft_.entries) {
+                maxArea = std::max(maxArea, (double)en.srcRect.w * (double)en.srcRect.h);
+                maxSide = std::max(maxSide, (double)std::max(en.srcRect.w, en.srcRect.h));
+            }
+            const double byArea = std::sqrt((double)kMaxImagePixels / (2.0 * maxArea));
+            const double bySide = (double)kMaxImageSide / maxSide;
+            const double lim = std::min(std::min(16.0, byArea), bySide);
+            maxScale = (float)std::max(0.05, lim);
+        }
         float sx = n.sx, sy = n.sy;
         switch (ft_.grab) {
         case 1: sx = -lx / hw; sy = -ly / hh; break;
@@ -2178,8 +2311,8 @@ void Editor::transformUpdateGrab(const Vec2f& cur, bool shift)
             sx = uni;
             sy = uni;
         }
-        n.sx = std::clamp(sx, 0.05f, 100.0f);
-        n.sy = std::clamp(sy, 0.05f, 100.0f);
+        n.sx = std::clamp(sx, 0.05f, maxScale);
+        n.sy = std::clamp(sy, 0.05f, maxScale);
         break;
     }
     }
@@ -2210,52 +2343,105 @@ void Editor::transformEndGrab()
     ft_.previewed = false;
 }
 
+XForm Editor::entryXf(const FtEntry& en) const
+{
+    const float c = std::cos(ft_.xf.rot), s = std::sin(ft_.xf.rot);
+    const float rx = (en.cx - ft_.entry.cx) * ft_.xf.sx;
+    const float ry = (en.cy - ft_.entry.cy) * ft_.xf.sy;
+    XForm o;
+    o.cx = ft_.xf.cx + rx * c - ry * s;
+    o.cy = ft_.xf.cy + rx * s + ry * c;
+    o.sx = ft_.xf.sx;
+    o.sy = ft_.xf.sy;
+    o.rot = ft_.xf.rot;
+    return o;
+}
+
+Rect Editor::entryBBox(const FtEntry& en, bool transformed) const
+{
+    const Rect base{en.oldX + en.srcRect.x, en.oldY + en.srcRect.y, en.srcRect.w, en.srcRect.h};
+    if (!transformed || !ft_.active) return base;
+    Vec2f q[4];
+    if (ft_.freeCorner) {
+        for (int i = 0; i < 4; ++i) q[i] = ft_.freeQuad[i];
+    } else {
+        xformQuad(base, entryXf(en), q);
+    }
+    float minX = q[0].x, minY = q[0].y, maxX = q[0].x, maxY = q[0].y;
+    for (int i = 1; i < 4; ++i) {
+        minX = std::min(minX, q[i].x);
+        minY = std::min(minY, q[i].y);
+        maxX = std::max(maxX, q[i].x);
+        maxY = std::max(maxY, q[i].y);
+    }
+    return Rect::fromLTRB((int)std::floor(minX) - 1, (int)std::floor(minY) - 1, (int)std::ceil(maxX) + 1,
+                          (int)std::ceil(maxY) + 1);
+}
+
 void Editor::transformApply()
 {
-    if (!ft_.active || ft_.layer < 0) return;
-    const Rect oldB = doc.layerVisualBounds(ft_.layer);
-    if (ft_.isText) {
-        Layer& lt = doc.layers[(size_t)ft_.layer];
-        lt.textXf = textXfForCurrent();
-        doc.refreshTextLayer(ft_.layer);
-        const Rect newBT = doc.layerVisualBounds(ft_.layer);
-        doc.markDirty(oldB.unite(newBT));
-        return;
-    }
-    if (ft_.freeCorner) {
+    if (!ft_.active || ft_.entries.empty()) return;
+    const bool ident = std::abs(ft_.xf.sx - 1.0f) < 1e-4f && std::abs(ft_.xf.sy - 1.0f) < 1e-4f &&
+                       ft_.xf.rot == 0.0f;
+    const int ndx = (int)std::lround(ft_.xf.cx - ft_.entry.cx);
+    const int ndy = (int)std::lround(ft_.xf.cy - ft_.entry.cy);
+    ft_.clipped = false;
+    for (const FtEntry& en : ft_.entries) {
+        if (en.layer < 0 || en.layer >= (int)doc.layers.size()) continue;
+        Layer& l = doc.layers[(size_t)en.layer];
+        Rect dirty = entryBBox(en, false);
         int ox = 0, oy = 0;
-        Image img = quadRasterize(ft_.base, ft_.srcRect, ft_.oldX, ft_.oldY, ft_.freeQuad, ox, oy, ft_.dragging);
-        Layer& l0 = doc.layers[(size_t)ft_.layer];
-        l0.img = std::move(img);
-        l0.x = ox;
-        l0.y = oy;
-        doc.markDirty(oldB.unite(doc.layerVisualBounds(ft_.layer)));
-        return;
+        if (en.isText) {
+            l.textXf = textXfForEntry(en.baseXf);
+            doc.refreshTextLayer(en.layer);
+            dirty = dirty.unite(doc.layerVisualBounds(en.layer));
+        } else if (ft_.freeCorner && ft_.entries.size() == 1) {
+            Image img = quadRasterize(en.base, en.srcRect, en.oldX, en.oldY, ft_.freeQuad, ox, oy, ft_.dragging);
+            if (img.empty()) {
+                ft_.clipped = true;
+                l.img = en.base;
+                l.x = en.oldX;
+                l.y = en.oldY;
+            } else {
+                l.img = std::move(img);
+                l.x = ox;
+                l.y = oy;
+            }
+            dirty = dirty.unite(entryBBox(en, true));
+        } else if (ident) {
+            l.img = en.base;
+            l.x = en.oldX + ndx;
+            l.y = en.oldY + ndy;
+            dirty = dirty.unite(entryBBox(en, true));
+        } else {
+            Image img = xformRasterize(en.base, en.srcRect, entryXf(en), en.oldX, en.oldY, ox, oy, ft_.dragging);
+            if (img.empty()) {
+                ft_.clipped = true;
+                l.img = en.base;
+                l.x = en.oldX + ndx;
+                l.y = en.oldY + ndy;
+            } else {
+                l.img = std::move(img);
+                l.x = ox;
+                l.y = oy;
+            }
+            dirty = dirty.unite(entryBBox(en, true));
+        }
+        doc.markDirty(dirty, en.layer);
     }
-    int ox = 0, oy = 0;
-    if (std::abs(ft_.xf.sx - 1.0f) < 1e-4f && std::abs(ft_.xf.sy - 1.0f) < 1e-4f && ft_.xf.rot == 0.0f) {
-        Layer& l = doc.layers[(size_t)ft_.layer];
-        l.img = ft_.base;
-        l.x = ft_.oldX + (int)std::lround(ft_.xf.cx - ft_.entry.cx);
-        l.y = ft_.oldY + (int)std::lround(ft_.xf.cy - ft_.entry.cy);
-        doc.markDirty(oldB.unite(doc.layerVisualBounds(ft_.layer)));
-        return;
-    }
-    Image img = xformRasterize(ft_.base, ft_.srcRect, ft_.xf, ft_.oldX, ft_.oldY, ox, oy, ft_.dragging);
-    Layer& l = doc.layers[(size_t)ft_.layer];
-    l.img = std::move(img);
-    l.x = ox;
-    l.y = oy;
-    const Rect newB = doc.layerVisualBounds(ft_.layer);
-    doc.markDirty(oldB.unite(newB));
+}
+
+SkMatrix Editor::textXfForEntry(const SkMatrix& baseXf) const
+{
+    SkMatrix delta = xformMatrixAbout(ft_.entry.cx, ft_.entry.cy, ft_.xf);
+    SkMatrix res;
+    res.setConcat(delta, baseXf);
+    return res;
 }
 
 SkMatrix Editor::textXfForCurrent() const
 {
-    SkMatrix delta = xformMatrixAbout(ft_.entry.cx, ft_.entry.cy, ft_.xf);
-    SkMatrix res;
-    res.setConcat(delta, ft_.baseXf);
-    return res;
+    return textXfForEntry(ft_.baseXf);
 }
 
 void Editor::setMeshDensity(int n)
@@ -2686,35 +2872,49 @@ void Editor::commitFreeTransform()
         if (ft_.moved || ft_.previewed) transformApply();
     }
     ft_.previewed = false;
-    if (ft_.moved) {
-        Layer& l = doc.layers[(size_t)ft_.layer];
-        if (l.kind == LayerKind::Text) {
-            const SkMatrix target = textXfForCurrent();
-            l.textXf = ft_.baseXf;
-            doc.refreshTextLayer(ft_.layer);
-            const Rect oldB = doc.layerVisualBounds(ft_.layer);
-            hist.record(doc, sel, "文字变形");
-            l.textXf = target;
-            doc.refreshTextLayer(ft_.layer);
-            const Rect newB = doc.layerVisualBounds(ft_.layer);
-            doc.markDirty(oldB.unite(newB));
-            afterEdit("文字变形完成（仍是文字层）");
-        } else {
-            Image result = l.img;
-            const int rx = l.x, ry = l.y;
-            l.img = ft_.base;
-            l.x = ft_.oldX;
-            l.y = ft_.oldY;
-            const Rect oldB = doc.layerVisualBounds(ft_.layer);
-            hist.record(doc, sel, "自由变换");
-            l.img = std::move(result);
-            l.x = rx;
-            l.y = ry;
-            const Rect newB = doc.layerVisualBounds(ft_.layer);
-            doc.markDirty(oldB.unite(newB));
-            afterEdit("自由变换完成");
+    if (ft_.moved && !ft_.entries.empty()) {
+        const bool multi = ft_.entries.size() > 1;
+        std::vector<Image> results(ft_.entries.size());
+        std::vector<Vec2i> pos(ft_.entries.size());
+        std::vector<SkMatrix> xfs(ft_.entries.size());
+        bool anyText = false;
+        for (size_t k = 0; k < ft_.entries.size(); ++k) {
+            const FtEntry& en = ft_.entries[k];
+            if (en.layer < 0 || en.layer >= (int)doc.layers.size()) continue;
+            const Layer& l = doc.layers[(size_t)en.layer];
+            results[k] = l.img;
+            pos[k] = Vec2i{l.x, l.y};
+            xfs[k] = l.textXf;
+            anyText = anyText || en.isText;
         }
-    } else {
+        for (const FtEntry& en : ft_.entries) {
+            if (en.layer < 0 || en.layer >= (int)doc.layers.size()) continue;
+            Layer& l = doc.layers[(size_t)en.layer];
+            l.img = en.base;
+            l.x = en.oldX;
+            l.y = en.oldY;
+            if (en.isText) {
+                l.textXf = en.baseXf;
+                doc.refreshTextLayer(en.layer);
+            }
+        }
+        hist.record(doc, sel, multi ? "多图层变换" : (anyText ? "文字变形" : "自由变换"));
+        for (size_t k = 0; k < ft_.entries.size(); ++k) {
+            const FtEntry& en = ft_.entries[k];
+            if (en.layer < 0 || en.layer >= (int)doc.layers.size()) continue;
+            Layer& l = doc.layers[(size_t)en.layer];
+            l.img = std::move(results[k]);
+            l.x = pos[k].x;
+            l.y = pos[k].y;
+            if (en.isText) {
+                l.textXf = xfs[k];
+                doc.refreshTextLayer(en.layer);
+            }
+            Rect d = entryBBox(en, false).unite(entryBBox(en, true));
+            if (en.isText) d = d.unite(doc.layerVisualBounds(en.layer));
+            doc.markDirty(d, en.layer);
+        }
+        afterEdit(multi ? "多图层变换完成" : (anyText ? "文字变形完成（仍是文字层）" : "自由变换完成"));
     }
     ft_ = FreeTransformState{};
 }
@@ -2722,18 +2922,18 @@ void Editor::commitFreeTransform()
 void Editor::cancelFreeTransform()
 {
     if (!ft_.active) return;
-    if (ft_.layer >= 0 && ft_.layer < (int)doc.layers.size()) {
-        Layer& l = doc.layers[(size_t)ft_.layer];
-        const Rect curB = doc.layerVisualBounds(ft_.layer);
-        l.img = ft_.base;
-        l.x = ft_.oldX;
-        l.y = ft_.oldY;
-        if (ft_.isText) {
-            l.textXf = ft_.baseXf;
-            doc.refreshTextLayer(ft_.layer);
+    for (const FtEntry& en : ft_.entries) {
+        if (en.layer < 0 || en.layer >= (int)doc.layers.size()) continue;
+        Layer& l = doc.layers[(size_t)en.layer];
+        Rect dirty = entryBBox(en, false).unite(entryBBox(en, true));
+        l.img = en.base;
+        l.x = en.oldX;
+        l.y = en.oldY;
+        if (en.isText) {
+            l.textXf = en.baseXf;
+            doc.refreshTextLayer(en.layer);
         }
-        const Rect oldB = doc.layerVisualBounds(ft_.layer);
-        doc.markDirty(curB.unite(oldB));
+        doc.markDirty(dirty, en.layer);
     }
     ft_ = FreeTransformState{};
 }

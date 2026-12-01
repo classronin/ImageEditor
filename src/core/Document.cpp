@@ -884,6 +884,7 @@ void Document::resizeCanvas(int nw, int nh, int ox, int oy)
 {
     nw = std::max(1, nw);
     nh = std::max(1, nh);
+    if (!imageSizeAllowed(nw, nh)) return;
 
     for (auto& l : layers) {
         l.x += ox;
@@ -900,6 +901,7 @@ void Document::resizeImage(int nw, int nh)
 {
     nw = std::max(1, nw);
     nh = std::max(1, nh);
+    if (!imageSizeAllowed(nw, nh)) return;
     if (!valid() || (nw == width && nh == height)) return;
 
     const float sx = (float)nw / (float)width;
