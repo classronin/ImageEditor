@@ -20,6 +20,8 @@ struct InputFrame {
     bool ctrl = false, shift = false, alt = false;
     bool space = false;
     float dt = 0.0f;
+    /* 鼠标正压在标签条上（拖图层跨标签时用）：此时冻结图层位移，别让图跟着跑 */
+    bool overTabBar = false;
 
     int key = 0;
     bool keyPressed = false;

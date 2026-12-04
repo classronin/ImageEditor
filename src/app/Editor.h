@@ -246,7 +246,7 @@ public:
     bool localWarpMoved() const { return lw_.moved; }
 
     bool beginFreeTransform(int layer);
-    void transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner = false);
+    void transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner = false, bool anchorCorner = false);
     void transformUpdateGrab(const Vec2f& cur, bool shift);
     void transformEndGrab();
     void transformNudge(float dx, float dy);
@@ -258,6 +258,8 @@ public:
     void transformQuad(Vec2f out[4]) const;
     Vec2f transformCenter() const { return Vec2f{ft_.xf.cx, ft_.xf.cy}; }
     float transformRotation() const { return ft_.xf.rot; }
+    float transformScaleX() const { return ft_.xf.sx; }
+    float transformScaleY() const { return ft_.xf.sy; }
     Rect transformSourceRect() const { return ft_.srcRect; }
     SkRect transformFrameRect() const
     {
@@ -345,6 +347,8 @@ private:
         XForm entry;
         XForm dragStart;
         bool dragging = false;
+        /* 角/边拖动时锚定对角（PS 手感）；Alt 按下则退回绕中心缩放 */
+        bool anchorCorner = false;
         bool previewed = false;
         bool clipped = false;
         SkRect xfRect{};

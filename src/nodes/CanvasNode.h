@@ -16,7 +16,7 @@ class Tool;
 class CanvasNode : public Node {
 public:
     CanvasNode();
-    void setEditor(Editor* ed) { ed_ = ed; }
+    void setEditor(Editor* ed);
     void setTool(Tool* t) { tool_ = t; }
     void setInputSource(const InputFrame* in) { inputSrc_ = in; }
     void setPickMode(bool on) { pickMode_ = on; }
@@ -40,6 +40,8 @@ protected:
 
 private:
     void syncViewport();
+    /* 换文档（切标签/新标签）时把「上次画的是谁、画到哪一版」的记忆全部作废 */
+    void resetDocCaches();
     int lastDocRev_ = -1;
     int lastDocStructRev_ = -1;
     int lastDocW_ = -1;
@@ -49,6 +51,7 @@ private:
     void rebuildPicture();
     void recordOverlay(Overlay* ov) const;
     void recordCanvasBorder(Overlay* ov) const;
+    void drawTextFrames(Overlay* ov) const;
     void drawAnts(Overlay* ov) const;
 
     Editor* ed_ = nullptr;
@@ -77,6 +80,7 @@ private:
     sk_sp<SkImage> maskOverlayImage(const Layer& l, int index);
 
     sk_sp<SkPicture> pic_;
+    const void* picEd_ = nullptr;
     int picRev_ = -1;
     int picStructRev_ = -1;
     int picW_ = 0;

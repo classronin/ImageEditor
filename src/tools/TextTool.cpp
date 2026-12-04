@@ -673,14 +673,18 @@ private:
 
     int hitTextLayer(const Editor& e, Vec2f p) const
     {
-        const float pad = 4.0f;
+        const float pad = 6.0f;
         for (int i = (int)e.doc.layers.size() - 1; i >= 0; --i) {
             const Layer& l = e.doc.layers[(size_t)i];
             if (l.kind != LayerKind::Text || !l.visible) continue;
             const Rect box = textBoxRect(l.text);
             if (box.empty()) continue;
-            if (p.x >= (float)box.x - pad && p.x <= (float)(box.x + box.w) + pad &&
-                p.y >= (float)box.y - pad && p.y <= (float)(box.y + box.h) + pad)
+            /* 按变换后的矩形判命中：被旋转/缩放过也整块归这个文字，点哪儿都抓得到。 */
+            SkRect local = SkRect::MakeLTRB((float)box.x, (float)box.y, (float)box.right(), (float)box.bottom());
+            SkRect m;
+            l.textXf.mapRect(&m, local);
+            if (p.x >= m.left() - pad && p.x <= m.right() + pad && p.y >= m.top() - pad &&
+                p.y <= m.bottom() + pad)
                 return i;
         }
         return -1;

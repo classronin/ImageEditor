@@ -13,6 +13,7 @@
 #include "nodes/Style.h"
 #include "core/Blend.h"
 #include "core/LayerStyle.h"
+#include "core/TextRender.h"
 #include "nodes/Guides.h"
 #include "tools/Tool.h"
 
@@ -159,6 +160,52 @@ void CanvasNode::onPlaced(const Rect& oldFrame, const Rect& oldClip)
 {
     if (oldFrame != frame_) markDirty(frame_);
     syncViewport();
+}
+
+void CanvasNode::setEditor(Editor* ed)
+{
+    if (ed == ed_) {
+        if (ed_) syncViewport();
+        return;
+    }
+    ed_ = ed;
+    resetDocCaches();
+    if (ed_) syncViewport();
+    if (!frame_.empty()) markDirty(frame_);
+}
+
+/* 缓存全按「版本号 + 尺寸 + 视口」判新旧，换标签时这些号可能和上一份文档正好一样
+   （同一尺寸的两张图、同样缩放下开），那就会认为「没变化」而继续画上一标签的图。 */
+void CanvasNode::resetDocCaches()
+{
+    lastDocRev_ = -1;
+    lastDocStructRev_ = -1;
+    lastDocW_ = -1;
+    lastDocH_ = -1;
+    lastViewport_ = Rect{};
+    lastZoom_ = 0.0f;
+    lastPanX_ = 0.0f;
+    lastPanY_ = 0.0f;
+    lastRot_ = 0.0f;
+    lastScaleY_ = 1.0f;
+    lastSkewX_ = 0.0f;
+
+    pic_.reset();
+    picEd_ = nullptr;
+    picRev_ = -1;
+    picStructRev_ = -1;
+    picW_ = 0;
+    picH_ = 0;
+    picZoom_ = 0.0f;
+    picPanX_ = 0.0f;
+    picPanY_ = 0.0f;
+    picRot_ = 0.0f;
+    picScaleY_ = 1.0f;
+    picSkewX_ = 0.0f;
+
+    tex_.clear();
+    texDoc_ = nullptr;
+    mtex_.clear();
 }
 
 void CanvasNode::syncDocument()
@@ -315,6 +362,8 @@ void CanvasNode::paint(SkCanvas& canvas)
 bool CanvasNode::pictureValid() const
 {
     if (!ed_ || !pic_) return false;
+    /* 先认人再认版本：这张 picture 必须是给当前这份文档录的 */
+    if (picEd_ != (const void*)ed_) return false;
     return picRev_ == ed_->doc.revision() && picStructRev_ == ed_->doc.structureRevision() &&
            picW_ == ed_->doc.width && picH_ == ed_->doc.height && picZoom_ == ed_->view.zoom &&
            picPanX_ == ed_->view.panX && picPanY_ == ed_->view.panY && picRot_ == ed_->view.rotationDeg &&
@@ -330,6 +379,7 @@ void CanvasNode::rebuildPicture()
     if (!c) return;
     drawDocumentLayers(*c);
     pic_ = rec.finishRecordingAsPicture();
+    picEd_ = (const void*)ed_;
     picRev_ = ed_->doc.revision();
     picStructRev_ = ed_->doc.structureRevision();
     picW_ = ed_->doc.width;
@@ -477,7 +527,38 @@ void CanvasNode::recordOverlay(Overlay* ov) const
     if (ed_ && ed_->composeLines) guides::drawCompose(ov, ed_->view, ed_->doc.width, ed_->doc.height);
     if (!ed_ || !tool_ || !inputSrc_) return;
     tool_->overlay(ov, *ed_, ed_->view, *inputSrc_);
+    drawTextFrames(ov);
     drawAnts(ov);
+}
+
+/* 文字对象的矩形线：选中的那个常亮，文字工具下其余文字用淡一点的线，
+   让人一眼看出「这块地方属于文字、点了不会落到下面的图层」。 */
+void CanvasNode::drawTextFrames(Overlay* ov) const
+{
+    if (!ed_ || !ed_->doc.valid()) return;
+    const bool textTool = tool_ && tool_->id() == ToolId::Text;
+    const bool editing = tool_ && tool_->canvasTextActive();
+    const int iw = ed_->doc.width, ih = ed_->doc.height;
+    const Color32 hot = IE_COL32(70, 140, 240, 210);
+    const Color32 dim = IE_COL32(70, 140, 240, 110);
+    for (int i = 0; i < (int)ed_->doc.layers.size(); ++i) {
+        const Layer& l = ed_->doc.layers[(size_t)i];
+        if (l.kind != LayerKind::Text || !l.visible) continue;
+        const bool active = i == ed_->doc.active;
+        if (active && editing) continue; /* 编辑态由文字工具自己画那一条 */
+        if (!active && !(textTool && !editing)) continue;
+        const Rect box = textBoxRect(l.text);
+        if (box.empty()) continue;
+        SkRect local = SkRect::MakeLTRB((float)box.x, (float)box.y, (float)box.right(), (float)box.bottom());
+        SkRect m;
+        l.textXf.mapRect(&m, local);
+        Vec2f q[4];
+        q[0] = ed_->view.toScreen(m.left(), m.top(), iw, ih);
+        q[1] = ed_->view.toScreen(m.right(), m.top(), iw, ih);
+        q[2] = ed_->view.toScreen(m.right(), m.bottom(), iw, ih);
+        q[3] = ed_->view.toScreen(m.left(), m.bottom(), iw, ih);
+        ov->polyline(q, 4, active ? hot : dim, 1.0f, true);
+    }
 }
 
 void CanvasNode::recordCanvasBorder(Overlay* ov) const
@@ -496,6 +577,8 @@ void CanvasNode::recordCanvasBorder(Overlay* ov) const
 void CanvasNode::autoScrollDrag(const InputFrame& in)
 {
     if (dragBtn_ < 0 || !in.down[dragBtn_] || !ed_ || frame_.empty()) return;
+    /* 鼠标压在标签条上（拖图层换标签）：别自动平移画布，否则视口和图层一起漂 */
+    if (in.overTabBar) return;
     const float x0 = (float)frame_.x, y0 = (float)frame_.y;
     const float x1 = (float)frame_.right(), y1 = (float)frame_.bottom();
     float ox = 0.0f, oy = 0.0f;

@@ -66,6 +66,8 @@ public:
 
     void newTabCanvas(int w, int h);
     bool openFile(const std::string& path);
+    /* 一次拖进来多个文件：每个开一个标签，只在末尾统一刷新一次，激活第一个 */
+    int openFiles(const std::vector<std::string>& paths);
     void placeImageLayer(const std::string& path);
     void openDialog();
     void saveDialog(int closeTabAfter = -1, const std::string& initialPath = {});
@@ -263,6 +265,7 @@ private:
     int activeTab_ = 0;
     std::function<int(float, float)> tabProbe_;
     int dropTabTarget_ = -1;
+    int batchDepth_ = 0; /* >0 时 openFile/addTab 不逐次刷新界面，由 openFiles 收尾 */
     std::vector<std::unique_ptr<Tool>> tools_;
     int activeTool_ = 0;
 

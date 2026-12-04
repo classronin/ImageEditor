@@ -137,7 +137,7 @@ public:
                 e.commitFreeTransform();
                 return;
             }
-            e.transformBeginGrab(g, e.canvasImage(in.mouse.x, in.mouse.y), in.ctrl);
+            e.transformBeginGrab(g, e.canvasImage(in.mouse.x, in.mouse.y), in.ctrl, !in.alt);
             return;
         }
 
@@ -200,6 +200,8 @@ public:
             return;
         }
         if (!dragging_ || btn != 0) return;
+        /* 鼠标压在标签条上：图层停在原地，别跟着指针继续跑（松手才决定落到哪个标签） */
+        if (in.overTabBar) return;
 
         const Vec2f p = e.canvasImage(in.mouse.x, in.mouse.y);
         int dx = (int)std::lround(p.x - start_.x);

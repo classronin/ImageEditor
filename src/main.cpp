@@ -980,6 +980,146 @@ int runSelfTest()
               "标签: 唯一标签有改动时先问保存，不直接关");
     }
 
+    /* 标签页：文件名标签宽度封顶 200，溢出后可左右滚（滚轮 + 右侧两个箭头）。 */
+    {
+        ie::ui::initFonts();
+        ie::Host host;
+        host.ed().newDocument(32, 32, ie::Color(255, 255, 255, 255));
+        host.ed().title = "超长的文件名示例_编号0_abcdefgh.png";
+        for (int i = 1; i < 8; ++i) {
+            host.addTab();
+            host.ed().newDocument(32, 32, ie::Color(255, 255, 255, 255));
+            host.ed().title = "超长的文件名示例_编号" + std::to_string(i) + "_abcdefgh.png";
+        }
+        auto bar = ie::ui::makeTabBar(host);
+        const ie::Rect area{0, 0, 700, ie::ui::dims::tabH};
+        bar->place(area, area);
+        const float rowY = (float)(area.y + area.h / 2);
+
+        check(host.tabCount() == 8 && ie::ui::textWidth(host.tab(0).title) + 46.0f >= 200.0f,
+              "tabb: 造了 8 个超长名字的标签");
+        check(host.tabIndexAtPoint(205.0f, rowY) == 0 &&
+                  host.tabIndexAtPoint(207.0f, rowY) == -1 &&
+                  host.tabIndexAtPoint(211.0f, rowY) == 1,
+              "tabb: 超长文件名的标签宽度封顶 200px（6 起 200 宽，4px 缝，第 2 个从 210 起）");
+        check(host.tabIndexAtPoint(4.0f, rowY) == -1, "tabb: 左内边距不是标签");
+
+        /* 量纲：wheel 是「格」，一格 = 1，不是 120 像素。一格应当走 200px，跨过第一个标签 */
+        ie::WheelEvent one;
+        one.pos = ie::Vec2f{300.0f, rowY};
+        one.dy = 1.0f;
+        const bool notch = bar->onWheel(one);
+        check(notch && host.tabIndexAtPoint(16.0f, rowY) == 1,
+              "tabb: 滚一格（dy=1）走 200px，已经跨过第一个标签");
+
+        /* 一屏 700 宽、8 个 200 宽的标签（共 1628）→ 必然溢出：再滚两格整排继续左移 */
+        ie::WheelEvent we;
+        we.pos = ie::Vec2f{300.0f, rowY};
+        we.dy = 2.0f;
+        const bool scrolled = bar->onWheel(we);
+        check(scrolled && host.tabIndexAtPoint(100.0f, rowY) == 3,
+              "tabb: 再滚两格到第 4 个标签");
+
+        /* 倾斜滚轮（dx）也接，方向同样按格 */
+        ie::WheelEvent hw;
+        hw.pos = ie::Vec2f{300.0f, rowY};
+        hw.dx = 1.0f;
+        const bool hscrolled = bar->onWheel(hw);
+        check(hscrolled && host.tabIndexAtPoint(100.0f, rowY) == 4,
+              "tabb: 横向滚轮一格也走 200px");
+
+        /* 程序里切到最后一个标签（不出鼠标），下一帧绘制要把它带进视野 */
+        host.selectTab(7);
+        std::vector<uint32_t> pix((size_t)area.w * (size_t)area.h, 0);
+        auto can = SkCanvas::MakeRasterDirect(
+            SkImageInfo::MakeN32(area.w, area.h, kPremul_SkAlphaType), pix.data(), area.w * 4);
+        bar->paint(*can);
+        check(host.tabIndexAtPoint(650.0f, rowY) == 7,
+              "tabb: 切到最后一个标签后自动滚进视野");
+
+        /* 反着滚回最左：第 1 个标签必须又能点到 */
+        ie::WheelEvent back;
+        back.pos = ie::Vec2f{300.0f, rowY};
+        back.dy = -6.0f;
+        bar->onWheel(back);
+        check(host.tabIndexAtPoint(16.0f, rowY) == 0,
+              "tabb: 往回滚一下就回到第一个标签");
+    }
+
+    /* 多选拖文件进来：每个文件开一个标签，激活第一个（不是最后落地的那个） */
+    {
+        const std::string f[3] = {"selftest_multi_a.png", "selftest_multi_b.png", "selftest_multi_c.png"};
+        const ie::Color col[3] = {ie::Color(255, 0, 0, 255), ie::Color(0, 255, 0, 255),
+                                  ie::Color(0, 0, 255, 255)};
+        bool wrote = true;
+        for (int i = 0; i < 3; ++i) {
+            ie::Editor tmp;
+            tmp.newDocument(24, 24, col[i]);
+            wrote = wrote && tmp.saveTo(f[i]);
+        }
+        check(wrote, "drop多文件: 造了 3 个测试 PNG");
+
+        ie::Host host;
+        host.ed().newDocument(8, 8, ie::Color(255, 255, 255, 255));
+        const std::vector<std::string> drop{f[0], f[1], f[2]};
+        const int n = host.openFiles(drop);
+        check(n == 3 && host.tabCount() == 3, "drop多文件: 三个文件各开一个标签（空标签被第一个复用）");
+        check(host.ed().filePath == f[0], "drop多文件: 激活的是第一个拖进来的文件");
+        check(host.tab(0).title == "selftest_multi_a.png" && host.tab(2).title == "selftest_multi_c.png",
+              "drop多文件: 标签顺序跟拖进来的顺序一致");
+
+        /* 同一个文件再拖一次不该多开标签 */
+        const int again = host.openFiles({f[1]});
+        check(again == 1 && host.tabCount() == 3 && host.ed().filePath == f[1],
+              "drop多文件: 已经在标签里的文件只切过去，不重复开");
+
+        for (const std::string& p : f) std::remove(p.c_str());
+    }
+
+    /* 换标签（拖文件进来开新标签就是这样）：画布缓存必须按「哪份文档」作废，
+       不能只比版本号 —— 两张同尺寸的图在同一缩放下，版本号/尺寸/视口可能完全一样。 */
+    {
+        ie::CanvasNode cv;
+        const ie::Rect area{0, 0, 160, 100};
+        cv.place(area, area);
+        ie::Editor a;
+        ie::Editor b;
+        a.newDocument(64, 64, ie::Color(255, 0, 0, 255));
+        b.newDocument(64, 64, ie::Color(0, 0, 255, 255));
+        a.view.zoom = 1.0f;
+        b.view.zoom = 1.0f;
+        a.view.panX = a.view.panY = b.view.panX = b.view.panY = 0.0f;
+        a.view.rotationDeg = b.view.rotationDeg = 0.0f;
+        std::vector<uint32_t> pix((size_t)area.w * (size_t)area.h, 0);
+        auto can = SkCanvas::MakeRasterDirect(SkImageInfo::MakeN32(area.w, area.h, kPremul_SkAlphaType),
+                                             pix.data(), area.w * 4);
+        const size_t sample = (size_t)(area.h / 2) * (size_t)area.w + (size_t)(area.w / 2);
+        auto shot = [&](ie::Editor& e) {
+            cv.setEditor(&e);
+            cv.syncDocument();
+            can->clear(0);
+            cv.paint(*can);
+            return pix[sample];
+        };
+        const uint32_t ca = shot(a);
+        const uint32_t cb = shot(b);
+        const uint32_t ca2 = shot(a);
+        check((ca >> 16 & 0xffu) > 200u && (cb & 0xffu) > 200u && ca != cb,
+              "canvas: 换到另一份同尺寸文档后画的是新的那张（不是上一标签的旧图）");
+        check((ca2 >> 16 & 0xffu) > 200u && ca2 == ca, "canvas: 换回来又画回原来那份");
+
+        /* 同一个标签里直接换图（空白标签拖进一张同尺寸的图就是这条路）也得当场重画 */
+        const int rev0 = a.doc.revision();
+        ie::Image blue(64, 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                blue.pixels()[(size_t)y * 64 + (size_t)x] = ie::Color(0, 0, 255, 255).packed();
+        a.doc.adopt(64, 64, std::move(blue), "blue");
+        const uint32_t ca3 = shot(a);
+        check(a.doc.revision() != rev0 && (ca3 & 0xffu) > 200u,
+              "canvas: 同标签内换图（adopt 换身份）当场重画，不留上一张");
+    }
+
     {
         Editor ed;
         ed.newDocument(64, 64, Color(255, 255, 255, 255));
@@ -3639,6 +3779,119 @@ int runSelfTest()
                       propR.h, freeR.w, freeR.h);
         check(propR.w >= 59 && propR.w <= 61 && propR.h >= 29 && propR.h <= 31, lb);
         check(freeR.w >= 39 && freeR.w <= 41 && freeR.h >= 29 && freeR.h <= 31, lb);
+    }
+
+    /* 拖角缩到 1px 后继续拖 = 翻转（PS 的手感），不是被夹死在 1px */
+    {
+        /* 先确认底层：负缩放必须真的把像素反过来 */
+        {
+            Image s(8, 2);
+            s.fillAll(0);
+            s.fillRect(Rect{0, 0, 4, 2}, Color(255, 0, 0, 255).packed());
+            s.fillRect(Rect{4, 0, 4, 2}, Color(0, 0, 255, 255).packed());
+            XForm xf{4.0f, 1.0f, -1.0f, 1.0f, 0.0f};
+            int ox = 0, oy = 0;
+            Image out = xformRasterize(s, Rect{0, 0, 8, 2}, xf, 0, 0, ox, oy, false);
+            const Rect ob = out.empty() ? Rect{} : out.contentBounds();
+            char lraw[200];
+            uint32_t lp = 0, rp = 0;
+            if (!out.empty() && ob.w > 4) {
+                lp = out.pixels()[(size_t)(ob.y + ob.h / 2) * (size_t)out.width() + (size_t)(ob.x + 1)];
+                rp = out.pixels()[(size_t)(ob.y + ob.h / 2) * (size_t)out.width() + (size_t)(ob.right() - 2)];
+            }
+            char dump[240] = {0};
+            if (!out.empty()) {
+                const int row = std::min(out.height() - 1, ob.y);
+                for (int x = 0; x < std::min(10, out.width()); ++x)
+                    std::snprintf(dump + std::strlen(dump), sizeof dump - std::strlen(dump), "%08X ",
+                                  out.pixels()[(size_t)row * (size_t)out.width() + (size_t)x]);
+            }
+            /* 像素序是 0xAABBGGRR：红在低字节，蓝在 bits16..23 */
+            std::snprintf(lraw, sizeof lraw,
+                          "flip-raw: sx=-1 左=%08X 右=%08X 框=%d,%d,%d,%d ox=%d 行=%s", lp, rp, ob.x, ob.y, ob.w,
+                          ob.h, ox, dump);
+            check(out.empty() == false && ((lp >> 16) & 0xFFu) > 0x80u && (rp & 0xFFu) > 0x80u, lraw);
+        }
+
+        Editor f;
+        f.newDocument(120, 120, Color(255, 255, 255, 255));
+        f.doc.addEmptyLayer("翻转");
+        Layer* fl = f.doc.activeLayer();
+        fl->img.fillAll(0);
+        fl->img.fillRect(Rect{10, 10, 20, 20}, Color(255, 0, 0, 255).packed());
+        fl->img.fillRect(Rect{30, 10, 20, 20}, Color(0, 0, 255, 255).packed());
+        f.doc.markAllDirty();
+
+        check(f.beginFreeTransform(f.doc.active), "flip: 进入自由变换");
+        const Rect b0 = f.doc.layerContentBounds(f.doc.active);
+        const float fcx = (float)b0.x + (float)b0.w * 0.5f, fcy = (float)b0.y + (float)b0.h * 0.5f;
+        f.transformBeginGrab(3, Vec2f{(float)b0.right(), (float)b0.bottom()});
+
+        /* 拖到对边内侧不到半像素：宽度该被夹在 1px，而不是「缩到 5%」停住 */
+        f.transformUpdateGrab(Vec2f{fcx - 0.4f, fcy - 0.4f}, false);
+        const Rect thin = f.doc.layerContentBounds(f.doc.active);
+        char lthin[200];
+        std::snprintf(lthin, sizeof lthin, "flip: 缩到极限是 1px 而不是 5%%（实测 %dx%d）", thin.w, thin.h);
+        check(thin.w <= 2 && thin.h <= 2, lthin);
+
+        /* 继续朝同方向拖 4px：过零点变成负缩放，图重新变宽 */
+        f.transformUpdateGrab(Vec2f{fcx - 4.0f, fcy - 4.0f}, false);
+        const Rect wide = f.doc.layerContentBounds(f.doc.active);
+        char lwide[200];
+        std::snprintf(lwide, sizeof lwide, "flip: 过零点后按负缩放长回来（实测 %dx%d）", wide.w, wide.h);
+        check(wide.w > 4 && wide.h > 1, lwide);
+
+        f.commitFreeTransform();
+        const Rect fin = f.doc.layerContentBounds(f.doc.active);
+        check(fin.w == wide.w && fin.h == wide.h, "flip: 提交后几何尺寸不再变");
+        /* 翻转落地：源图左红右蓝，翻完应该是左蓝右红 */
+        const Image& fimg = f.doc.activeLayer()->img;
+        const Rect fb = fimg.contentBounds();
+        const uint32_t leftPx = fimg.pixels()[(size_t)(fb.y + fb.h / 2) * (size_t)fimg.width() + (size_t)(fb.x + 2)];
+        const uint32_t rightPx = fimg.pixels()[(size_t)(fb.y + fb.h / 2) * (size_t)fimg.width() +
+                                              (size_t)(fb.right() - 3)];
+        char lpx[260];
+        std::snprintf(lpx, sizeof lpx, "flip: 像素真的镜像了 左=%08X 右=%08X 框=%d,%d,%d,%d s=%.3f,%.3f", leftPx,
+                      rightPx, fb.x, fb.y, fb.w, fb.h, f.transformScaleX(), f.transformScaleY());
+        check((leftPx >> 16) > 0x80u && (rightPx & 0xFFu) > 0x80u, lpx);
+    }
+
+    /* 角拖动锚定对角（默认）；Alt 退回绕中心 */
+    {
+        auto mkLayer = [](Editor& ed) {
+            ed.newDocument(160, 160, Color(255, 255, 255, 255));
+            ed.doc.addEmptyLayer("锚");
+            Layer* pl = ed.doc.activeLayer();
+            pl->img.fillAll(0);
+            pl->img.fillRect(Rect{10, 10, 40, 20}, Color(255, 0, 0, 255).packed());
+            ed.doc.markAllDirty();
+            ed.beginFreeTransform(ed.doc.active);
+            return ed.doc.layerContentBounds(ed.doc.active);
+        };
+
+        Editor an;
+        const Rect a0 = mkLayer(an);
+        an.transformBeginGrab(3, Vec2f{(float)a0.right(), (float)a0.bottom()}, false, true);
+        an.transformUpdateGrab(Vec2f{(float)a0.right() + 20.0f, (float)a0.bottom() + 10.0f}, false);
+        const Rect a1 = an.doc.layerContentBounds(an.doc.active);
+        char la[220];
+        std::snprintf(la, sizeof la, "anchor: 对角不动 %d,%d → %d,%d 尺寸 %dx%d", a0.x, a0.y, a1.x, a1.y, a1.w, a1.h);
+        check(std::abs(a1.x - a0.x) <= 2 && std::abs(a1.y - a0.y) <= 2 && std::abs(a1.w - 60) <= 2 &&
+                  std::abs(a1.h - 30) <= 2,
+              la);
+
+        Editor ce;
+        const Rect c0 = mkLayer(ce);
+        ce.transformBeginGrab(3, Vec2f{(float)c0.right(), (float)c0.bottom()}, false, false);
+        ce.transformUpdateGrab(Vec2f{(float)c0.right() + 20.0f, (float)c0.bottom() + 10.0f}, false);
+        const Rect c1 = ce.doc.layerContentBounds(ce.doc.active);
+        const int ccx = c1.x + c1.w / 2, ccy = c1.y + c1.h / 2;
+        char lc[220];
+        std::snprintf(lc, sizeof lc, "anchor: Alt 绕中心 中心 %d,%d（原 %d,%d）尺寸 %dx%d", ccx, ccy,
+                      c0.x + c0.w / 2, c0.y + c0.h / 2, c1.w, c1.h);
+        check(std::abs(ccx - (c0.x + c0.w / 2)) <= 2 && std::abs(ccy - (c0.y + c0.h / 2)) <= 2 &&
+                  std::abs(c1.w - 80) <= 2 && std::abs(c1.h - 40) <= 2,
+              lc);
     }
 
     {
@@ -6330,6 +6583,181 @@ int runSelfTest()
               (std::string("属性栏: 空白处点不动、勾选框本身点得动") + miss).c_str());
     }
 
+    /* 文字选项栏：有文字层时拖字号/行距必须写进图层，而不是只改暂存值。 */
+    {
+        ie::Host host;
+        host.ed().newDocument(400, 200, ie::Color(255, 255, 255, 255));
+        ie::TextData td;
+        td.text = "AB";
+        td.x = 20.0f;
+        td.y = 60.0f;
+        td.size = 24;
+        td.lineSpacing = 6.0f;
+        td.opacity = 1.0f;
+        td.color = ie::Color(0, 0, 0, 255);
+        const int li = host.ed().beginNewTextSession(td);
+        host.ed().updateTextEditing("AB");
+        host.ed().commitTextSession();
+        int ti = -1;
+        for (int i = 0; i < host.toolsCount(); ++i)
+            if (host.toolId(i) == ie::ToolId::Text) ti = i;
+        host.setTool(ti);
+        check(li >= 0 && ti >= 0 && host.ed().doc.layers[(size_t)li].kind == ie::LayerKind::Text,
+              "textbar: 有文字层且文字工具就位");
+
+        const ie::Rect area{0, 0, 1360, ie::ui::dims::optionsH};
+        const int h = ie::ui::theme().rowH;
+        ie::Props ps;
+        host.tool().props(ps, host.ed());
+        const int head = (ps.empty() || ps[0].kind != ie::PropKind::Header) ? 0 : 1;
+        const int labelW = ie::ui::propsLabelCol(ps, area.w - 16);
+        int x = area.x + 8, y = area.y + 4;
+        int sizeX = -1, lineX = -1;
+        for (int i = head; i < (int)ps.size(); ++i) {
+            const ie::Prop& q = ps[(size_t)i];
+            int w = 0;
+            switch (q.kind) {
+                case ie::PropKind::Float:
+                case ie::PropKind::Int: w = 168; break;
+                case ie::PropKind::Combo: w = 172; break;
+                case ie::PropKind::Color: w = (int)ie::ui::textWidth(q.label) + 56; break;
+                default: break;
+            }
+            if (w > 0 && x + w > area.right() - 8) {
+                x = area.x + 8;
+                y += h + 4;
+            }
+            if (q.label && std::strcmp(q.label, "字号") == 0) sizeX = x + labelW + 8;
+            if (q.label && std::strcmp(q.label, "行距") == 0) lineX = x + labelW + 8;
+            x += w + 8;
+        }
+        check(sizeX > 0 && lineX > 0, "textbar: 字号/行距都在选项栏第一行里（没有被换行挤掉）");
+
+        auto dragRow = [&](float px) {
+            auto bar = ie::ui::makeOptionsBar(host);
+            bar->place(area, area);
+            ie::PointerEvent e;
+            e.pos = ie::Vec2f{px, (float)(area.y + 4 + h / 2)};
+            e.pressed = true;
+            e.down = true;
+            bar->onPointer(e);
+            ie::PointerEvent m = e;
+            m.pressed = false;
+            m.down = true;
+            m.pos = ie::Vec2f{px + 40.0f, e.pos.y};
+            bar->onPointer(m);
+            ie::PointerEvent up = m;
+            up.down = false;
+            up.released = true;
+            bar->onPointer(up);
+        };
+
+        const int size0 = host.ed().doc.layers[(size_t)li].text.size;
+        dragRow((float)sizeX);
+        const int size1 = host.ed().doc.layers[(size_t)li].text.size;
+        check(size1 != size0, "textbar: 拖字号滑块，已有文字层的字号当场变");
+
+        const float ln0 = host.ed().doc.layers[(size_t)li].text.lineSpacing;
+        dragRow((float)lineX);
+        const float ln1 = host.ed().doc.layers[(size_t)li].text.lineSpacing;
+        check(std::abs(ln1 - ln0) > 0.01f, "textbar: 拖行距滑块，已有文字层的行距当场变");
+
+        const int fontLast = ie::textFontCount() - 1;
+        if (fontLast > 0) {
+            host.ed().applyTextFont(li, ie::textFontName(fontLast));
+            check(host.ed().doc.layers[(size_t)li].text.font == ie::textFontName(fontLast) &&
+                      ie::textFontIndex(host.ed().doc.layers[(size_t)li].text.font) == fontLast,
+                  "textbar: 换字体真的写进文字层（家族名能反查回同一个序号）");
+        }
+    }
+
+    /* 回车切行：文字编辑态下回车必须插换行符（Host 不再把它当“别的动作”吃掉）。 */
+    {
+        if (ie::textFontPath() && ie::textFontPath()[0] != 0) {
+            ie::Editor ed;
+            ed.newDocument(200, 120, ie::Color(0, 0, 0, 0));
+            ed.sel.reset(ed.doc.width, ed.doc.height);
+            ed.view.zoom = 1.0f;
+            ed.view.vpX = ed.view.vpY = 0.0f;
+            ed.view.vpW = 200.0f;
+            ed.view.vpH = 120.0f;
+            auto tool = ie::makeTextTool();
+            ie::InputFrame in;
+            in.mouse = ie::Vec2f(30.0f, 50.0f);
+            in.pressed[0] = true;
+            tool->onPress(ed, in, 0);
+            in.pressed[0] = false;
+            ie::KeyEvent ke;
+            ke.pressed = true;
+            ke.scancode = ie::KeyEnter;
+            check(tool->canvasTextActive() && tool->canvasTextKey(ed, ke),
+                  "textkey: 回车落在文字编辑里（换行动作被接收）");
+            tool->update(ed, in);
+            const int li = ed.doc.active;
+            check(li >= 0 && ed.doc.layers[(size_t)li].kind == ie::LayerKind::Text &&
+                      ed.doc.layers[(size_t)li].text.text.find('\n') != std::string::npos,
+                  "textkey: 回车真的插进了换行符（切行生效）");
+        }
+    }
+
+    /* 文字层复制/粘贴：贴回来必须还是文字层（能双击改字），而不是一张图。 */
+    {
+        ie::Editor ed;
+        ed.newDocument(240, 160, ie::Color(255, 255, 255, 255));
+        ed.sel.reset(ed.doc.width, ed.doc.height);
+        ie::TextData td;
+        td.text = "字母";
+        td.x = 20.0f;
+        td.y = 40.0f;
+        td.size = 28;
+        td.lineSpacing = 4.0f;
+        const int li = ed.doc.addTextLayer(td, "标题");
+        ed.doc.layers[(size_t)li].style.strokeOn = true;
+        ed.doc.layers[(size_t)li].style.strokeWidth = 3.0f;
+        ed.doc.active = li;
+        ed.copySelection();
+        const bool clipOk = ie::clipboard::hasTextLayer();
+        ed.paste();
+        int textLayers = 0, pasted = -1;
+        for (int i = 0; i < (int)ed.doc.layers.size(); ++i) {
+            if (ed.doc.layers[(size_t)i].kind != ie::LayerKind::Text) continue;
+            ++textLayers;
+            if (i != li) pasted = i;
+        }
+        check(clipOk, "textclip: 复制文字层会同时写一份原生文字格式");
+        check(textLayers == 2 && pasted >= 0 &&
+                  ed.doc.layers[(size_t)pasted].text.text == td.text &&
+                  ed.doc.layers[(size_t)pasted].text.size == 28 &&
+                  ed.doc.layers[(size_t)pasted].style.strokeOn,
+              "textclip: 粘贴回来仍是可编辑文字层（内容/字号/描边都在）");
+        if (pasted >= 0) check(!ed.doc.layers[(size_t)pasted].img.empty(),
+                               "textclip: 粘贴的文字层自带栅格像素（画布上看得见）");
+
+        /* 剪切文字层 = 删掉这一层，而不是把它降级成空像素层 */
+        if (pasted >= 0) {
+            ed.doc.active = pasted;
+            const int before = (int)ed.doc.layers.size();
+            ed.cutSelection();
+            check((int)ed.doc.layers.size() == before - 1,
+                  "textclip: 剪切文字层就是删这一层（不留空像素层）");
+        }
+    }
+
+    /* 文字框内的空白（字间、行间）点中的必须是文字层，不穿透到底下那张图。 */
+    {
+        ie::Editor ed;
+        ed.newDocument(200, 120, ie::Color(255, 255, 255, 255));
+        ie::TextData td;
+        td.text = "A A";
+        td.x = 40.0f;
+        td.y = 40.0f;
+        td.size = 24;
+        const int li = ed.doc.addTextLayer(td, "字");
+        check(ed.layerIndexAt(45, 48) == li,
+              "texthit: 文字框内的字间空白点中文字层，不穿透到下层");
+        check(ed.layerIndexAt(5, 5) == 0, "texthit: 框外照常命中下层");
+    }
+
     {
         ie::Host host;
         const ie::Rect area{0, 0, 220, 210};
@@ -8047,6 +8475,61 @@ int runSelfTest()
         check(b.hist.canUndo(), "tabdrop: 置入记了一步历史（能撤销）");
     }
 
+    /* 拖图层滑到标签条上：图层必须停在原地，不许跟着指针往视口外漂 */
+    {
+        Editor e;
+        e.newDocument(200, 150, Color(255, 255, 255, 255));
+        e.view.vpX = 0;
+        e.view.vpY = 0;
+        e.view.vpW = 800;
+        e.view.vpH = 600;
+        e.view.fit(e.doc.width, e.doc.height);
+        auto mv = makeMoveTool();
+        mv->onEnter(e);
+        const int x0 = e.doc.layers[0].x, y0 = e.doc.layers[0].y;
+
+        InputFrame in;
+        in.mouse = e.view.toScreen(100.0f, 75.0f, e.doc.width, e.doc.height);
+        in.pressed[0] = true;
+        in.down[0] = true;
+        mv->onPress(e, in, 0);
+        check(e.wholeLayerMoveActive(), "tabfreeze: 按下图层进入整层拖动");
+
+        InputFrame drag = in;
+        drag.pressed[0] = false;
+        drag.mouse = Vec2f(in.mouse.x + 40.0f, in.mouse.y + 20.0f);
+        mv->onDrag(e, drag, 0);
+        const Vec2f p0 = e.canvasImage(in.mouse.x, in.mouse.y);
+        const Vec2f p1 = e.canvasImage(drag.mouse.x, drag.mouse.y);
+        check(e.doc.layers[0].x == x0 + (int)std::lround(p1.x - p0.x) &&
+                  e.doc.layers[0].y == y0 + (int)std::lround(p1.y - p0.y),
+              "tabfreeze: 画布内拖动照常移动图层");
+
+        /* 指针滑到标签条上（overTabBar）：位移冻结 */
+        InputFrame over = drag;
+        over.overTabBar = true;
+        over.mouse = Vec2f(in.mouse.x + 200.0f, in.mouse.y - 320.0f);
+        const int frozenX = e.doc.layers[0].x, frozenY = e.doc.layers[0].y;
+        mv->onDrag(e, over, 0);
+        check(e.doc.layers[0].x == frozenX && e.doc.layers[0].y == frozenY,
+              "tabfreeze: 压在标签条上时图层停在原地，不再往视口外漂");
+
+        /* 回到画布：按指针重新对齐，不跳变 */
+        InputFrame back = drag;
+        back.mouse = Vec2f(in.mouse.x + 60.0f, in.mouse.y + 10.0f);
+        mv->onDrag(e, back, 0);
+        const Vec2f p2 = e.canvasImage(back.mouse.x, back.mouse.y);
+        check(e.doc.layers[0].x == x0 + (int)std::lround(p2.x - p0.x) &&
+                  e.doc.layers[0].y == y0 + (int)std::lround(p2.y - p0.y),
+              "tabfreeze: 回到画布后从按下点重新对齐，不跳");
+
+        InputFrame up = back;
+        up.down[0] = false;
+        up.released[0] = true;
+        mv->onRelease(e, up, 0);
+        check(true, "tabfreeze: 松手正常收尾（回到画布的那一下才算落地）");
+    }
+
     {
         Editor c;
         c.newDocument(32, 32, Color(0, 0, 0, 255));
@@ -8735,7 +9218,8 @@ int runApp(int argc, char** argv)
             return 1;
         }
 
-        for (const std::string& p : la.paths) host.openFile(p);
+        /* 拖到 exe 图标上会一次给多个路径：各开一个标签，一次布局到位 */
+        host.openFiles(la.paths);
 
         host.run();
     } catch (const std::exception& e) {

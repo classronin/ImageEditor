@@ -208,6 +208,9 @@ public:
     int revision() const { return revision_; }
     int structureRevision() const { return structureRev_; }
     void touchStructure() { ++structureRev_; }
+    /* 换成另一张图（新建/打开）时调用：修订号跳到进程内唯一值，
+       这样画布/面板那些「版本号没变就不重画」的缓存不会把上一张图认成同一张。 */
+    void renewIdentity();
 
     void addLayer(Image img, std::string name);
     void addLayerAt(Image img, int ox, int oy, std::string name);

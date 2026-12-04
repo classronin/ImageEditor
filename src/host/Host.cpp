@@ -637,6 +637,7 @@ void Host::tick()
     if (ed().takeCanvasMenuRequest(menuX, menuY)) openCanvasMenu(menuX, menuY);
 
     input_.dt = 1.0 / 60.0;
+    input_.overTabBar = tabIndexAtPoint(input_.mouse.x, input_.mouse.y) >= 0;
     ed().fitIfPending();
     canvas_->setEditor(&ed());
     canvas_->setTool(&tool());
@@ -730,8 +731,12 @@ void Host::handleEvent(os::Event& ev)
             if (!ev.files().empty()) {
                 const gfx::Point dp = ev.position();
                 Node* hit = root_ ? root_->hit((float)dp.x, (float)dp.y) : nullptr;
-                const bool handled = hit && hit->onDropFile(ev.files()[0], (float)dp.x, (float)dp.y);
-                if (!handled) openFile(ev.files()[0]);
+                const bool single = ev.files().size() == 1;
+                const bool handled = single && hit && hit->onDropFile(ev.files()[0], (float)dp.x, (float)dp.y);
+                if (handled) break;
+                /* 多选拖进来：一律各开一个标签（落在标签条上也一样，不然只吃第一个） */
+                if (single) openFile(ev.files()[0]);
+                else openFiles(ev.files());
             }
             break;
 
@@ -766,6 +771,7 @@ void Host::handleEvent(os::Event& ev)
             const gfx::Point p = ev.position();
             e.pos = Vec2f((float)p.x, (float)p.y);
             e.dy = -(float)ev.wheelDelta().y;
+            e.dx = (float)ev.wheelDelta().x;
             e.ctrl = ctrl;
             e.shift = shift;
             e.alt = alt;
@@ -1029,6 +1035,16 @@ void Host::dispatchKey(const KeyEvent& e)
         return;
     }
 
+    /* 文字编辑态：按键先归画布文字。否则回车会在下面「回车/取消」那一段被 tool().onKey 吃掉
+       （TextTool 没实现 onKey），Esc 也取消不了；而在选项栏点过字号/字体之后焦点落在栏上，
+       打字与换行更是全都落空。这里按「会话在编辑」而不是「焦点在哪」判，才跟手。 */
+    if (canvas_ && !panelTyping() && tool().canvasTextActive() && canvas_->onKey(e)) {
+        if (e.pressed) consumedKey_ = e.scancode;
+        canvas_->syncDocument();
+        canvas_->syncOverlay();
+        return;
+    }
+
     if (e.pressed && e.scancode == KeyEnter && canvas_ &&
         canvas_->frame().contains((int)lastMouse_.x, (int)lastMouse_.y) &&
         (ed().meshWarpActive() || ed().localWarpActive())) {
@@ -1268,6 +1284,11 @@ void Host::setHoverHint(std::string s, const Rect& anchor)
 void Host::selectTab(int index)
 {
     if (index < 0 || index >= (int)tabs_.size() || index == activeTab_) return;
+    /* 批量打开时只切指针，界面统一在 openFiles 末尾刷一次 */
+    if (batchDepth_ > 0) {
+        activeTab_ = index;
+        return;
+    }
     tools_[(size_t)activeTool_]->onLeave(ed());
     activeTab_ = index;
     tool().onEnter(ed());
@@ -1278,6 +1299,7 @@ void Host::addTab()
 {
     addEditor();
     activeTab_ = (int)tabs_.size() - 1;
+    if (batchDepth_ > 0) return;
     tool().onEnter(ed());
     afterTabChanged();
     relayout();
@@ -1335,6 +1357,17 @@ void Host::afterTabChanged()
         canvas_->setEditor(&ed());
         canvas_->setTool(&tool());
     }
+    /* 这些「上次值」属于上一份文档：新标签的版本号/层数/激活层可能和旧的一模一样，
+       留着就会被判成「没变化」，图层面板和状态栏停在旧内容上。 */
+    lastStructRev_ = -1;
+    lastActiveLayer_ = -2;
+    lastSelCount_ = -1;
+    lastPixSum_ = -1;
+    lastLiveOn_ = false;
+    lastLiveW_ = -1;
+    lastLiveH_ = -1;
+    if (layerPanel_) layerPanel_->markDirty(layerPanel_->frame());
+    if (status_) status_->markDirty(status_->frame());
     ed().fitIfPending();
     if (canvas_) canvas_->syncDocument();
     if (root_) compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
@@ -1388,18 +1421,21 @@ bool Host::openFile(const std::string& path)
         if (!ed().open(path)) return false;
         ed().pendingFit = true;
         ed().fitIfPending();
-        canvas_->syncDocument();
-        compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
-        window_->setTitle(ed().title + " - ImageEditor");
+        if (batchDepth_ == 0) {
+            canvas_->syncDocument();
+            compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
+            window_->setTitle(ed().title + " - ImageEditor");
+        }
         return true;
     }
+
 
     addTab();
     if (!ed().open(path)) {
         tabs_.erase(tabs_.end() - 1);
         if (tabs_.empty()) {
             addTab();
-        } else {
+        } else if (batchDepth_ == 0) {
             activeTab_ = (int)tabs_.size() - 1;
             tool().onEnter(ed());
             afterTabChanged();
@@ -1409,11 +1445,39 @@ bool Host::openFile(const std::string& path)
     }
     ed().pendingFit = true;
     ed().fitIfPending();
-    canvas_->syncDocument();
-    compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
-    window_->setTitle(ed().title + " - ImageEditor");
+    if (batchDepth_ == 0) {
+        canvas_->syncDocument();
+        compositor_.invalidateAll(Rect{0, 0, root_->frame().w, root_->frame().h});
+        window_->setTitle(ed().title + " - ImageEditor");
+    }
     return true;
 }
+
+int Host::openFiles(const std::vector<std::string>& paths)
+{
+    if (paths.empty()) return 0;
+    if (paths.size() == 1) return openFile(paths[0]) ? 1 : 0;
+
+    std::vector<std::string> opened;
+    ++batchDepth_;
+    for (const std::string& p : paths)
+        if (openFile(p)) opened.push_back(p);
+    --batchDepth_;
+    if (opened.empty()) return 0;
+
+    /* 落在第一个拖进来的文件上：多选拖图时用户最可能先看它 */
+    for (int i = 0; i < (int)tabs_.size(); ++i) {
+        if (tabs_[(size_t)i]->filePath == opened.front()) {
+            activeTab_ = i;
+            break;
+        }
+    }
+    tool().onEnter(ed());
+    afterTabChanged();
+    relayout();
+    return (int)opened.size();
+}
+
 
 void Host::placeImageLayer(const std::string& path)
 {

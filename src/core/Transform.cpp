@@ -84,6 +84,14 @@ inline uint32_t bilinearSample(const uint32_t* sp, int sw, int sh, float u, floa
     return rr | (gg << 8) | (bb << 16) | (aa << 24);
 }
 
+/* 缩放倒数：保留符号（负缩放 = 翻转），只把绝对值夹到 1e-4 以上，避免除零 */
+inline float invScaleKeepSign(float s)
+{
+    const float a = std::abs(s);
+    const float m = a < 1e-4f ? 1e-4f : a;
+    return (s < 0.0f ? -1.0f : 1.0f) / m;
+}
+
 inline void clipSpan(float a0, float d, float lo, float hi, int& xa, int& xb)
 {
     if (xa > xb) return;
@@ -108,8 +116,8 @@ Image rasterizeAxial(const Image& src, const Rect& srcRect, const Rect& srcCanva
     const uint32_t* sp = src.pixels();
     uint32_t* dp = out.pixels();
 
-    const float invSx = 1.0f / std::max(1e-4f, xf.sx);
-    const float invSy = 1.0f / std::max(1e-4f, xf.sy);
+    const float invSx = invScaleKeepSign(xf.sx);
+    const float invSy = invScaleKeepSign(xf.sy);
     const float srcCx = (float)srcCanvasRect.x + (float)srcCanvasRect.w * 0.5f;
     const float srcCy = (float)srcCanvasRect.y + (float)srcCanvasRect.h * 0.5f;
     const float sx0 = (float)srcRect.x, sx1 = (float)srcRect.right();
@@ -379,8 +387,8 @@ Image rasterizeNearest(const Image& src, Rect srcRect, const Rect& srcCanvasRect
     const uint32_t* sp = src.pixels();
     uint32_t* dp = out.pixels();
 
-    const float invSx = 1.0f / std::max(1e-4f, xf.sx);
-    const float invSy = 1.0f / std::max(1e-4f, xf.sy);
+    const float invSx = invScaleKeepSign(xf.sx);
+    const float invSy = invScaleKeepSign(xf.sy);
     const float c = std::cos(-xf.rot), s = std::sin(-xf.rot);
     const float srcCx = (float)srcCanvasRect.x + (float)srcCanvasRect.w * 0.5f;
     const float srcCy = (float)srcCanvasRect.y + (float)srcCanvasRect.h * 0.5f;
@@ -461,8 +469,8 @@ Image xformRasterize(const Image& src, Rect srcRect, const XForm& xf, int oldX, 
     const uint32_t* sp = src.pixels();
     uint32_t* dp = out.pixels();
 
-    const float invSx = 1.0f / std::max(1e-4f, xf.sx);
-    const float invSy = 1.0f / std::max(1e-4f, xf.sy);
+    const float invSx = invScaleKeepSign(xf.sx);
+    const float invSy = invScaleKeepSign(xf.sy);
     const float c = std::cos(-xf.rot), s = std::sin(-xf.rot);
     const float srcCx = (float)srcCanvasRect.x + (float)srcCanvasRect.w * 0.5f;
     const float srcCy = (float)srcCanvasRect.y + (float)srcCanvasRect.h * 0.5f;

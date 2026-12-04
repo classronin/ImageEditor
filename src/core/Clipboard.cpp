@@ -17,6 +17,81 @@ UINT trustFormat()
     return fmt;
 }
 
+UINT textLayerFormat()
+{
+    static const UINT fmt = ::RegisterClipboardFormatA("ImageEditor.TextLayer");
+    return fmt;
+}
+
+constexpr uint32_t kTextLayerMagic = 0x58544549u; /* 'IETX' */
+constexpr uint32_t kTextLayerVer = 1u;
+
+void putF32(std::vector<uint8_t>& b, float v)
+{
+    uint8_t tmp[4];
+    std::memcpy(tmp, &v, 4);
+    b.insert(b.end(), tmp, tmp + 4);
+}
+
+void putI32(std::vector<uint8_t>& b, int32_t v)
+{
+    uint8_t tmp[4];
+    std::memcpy(tmp, &v, 4);
+    b.insert(b.end(), tmp, tmp + 4);
+}
+
+void putU8(std::vector<uint8_t>& b, uint8_t v) { b.push_back(v); }
+
+void putStr(std::vector<uint8_t>& b, const std::string& s)
+{
+    putI32(b, (int32_t)s.size());
+    b.insert(b.end(), s.begin(), s.end());
+}
+
+struct Reader {
+    const uint8_t* p = nullptr;
+    size_t n = 0, at = 0;
+    bool ok = true;
+
+    bool need(size_t k)
+    {
+        if (!ok || at + k > n) {
+            ok = false;
+            return false;
+        }
+        return true;
+    }
+    float f32()
+    {
+        float v = 0.0f;
+        if (!need(4)) return v;
+        std::memcpy(&v, p + at, 4);
+        at += 4;
+        return v;
+    }
+    int32_t i32()
+    {
+        int32_t v = 0;
+        if (!need(4)) return v;
+        std::memcpy(&v, p + at, 4);
+        at += 4;
+        return v;
+    }
+    uint8_t u8()
+    {
+        if (!need(1)) return 0;
+        return p[at++];
+    }
+    std::string str()
+    {
+        const int32_t len = i32();
+        if (len < 0 || !need((size_t)len)) return std::string();
+        std::string s((const char*)p + at, (size_t)len);
+        at += (size_t)len;
+        return s;
+    }
+};
+
 struct ScopedClipboard {
     bool ok = false;
     ScopedClipboard()
@@ -239,6 +314,103 @@ void setImage(const Image& img)
         if (!::SetClipboardData(CF_DIB, dib)) ::GlobalFree(dib);
     }
 }
+
+bool hasTextLayer()
+{
+    ScopedClipboard cb;
+    if (!cb.ok) return false;
+    return ::IsClipboardFormatAvailable(textLayerFormat()) != 0;
+}
+
+void setTextLayer(const TextClip& tc)
+{
+    std::vector<uint8_t> b;
+    b.reserve(256 + tc.text.size() + tc.font.size());
+    putI32(b, (int32_t)kTextLayerMagic);
+    putI32(b, (int32_t)kTextLayerVer);
+    putF32(b, tc.x);
+    putF32(b, tc.y);
+    putI32(b, tc.size);
+    putF32(b, tc.lineSpacing);
+    putF32(b, tc.opacity);
+    for (int i = 0; i < 4; ++i) putU8(b, tc.rgba[i]);
+    for (int i = 0; i < 9; ++i) putF32(b, tc.xf[i]);
+    putU8(b, tc.strokeOn ? 1 : 0);
+    putF32(b, tc.strokeWidth);
+    putI32(b, tc.strokePos);
+    putF32(b, tc.strokeOpacity);
+    for (int i = 0; i < 4; ++i) putF32(b, tc.strokeColor[i]);
+    putU8(b, tc.shadowOn ? 1 : 0);
+    putF32(b, tc.shadowDist);
+    putF32(b, tc.shadowSize);
+    putF32(b, tc.shadowAngle);
+    putF32(b, tc.shadowOpacity);
+    for (int i = 0; i < 4; ++i) putF32(b, tc.shadowColor[i]);
+    putU8(b, tc.overlayOn ? 1 : 0);
+    putF32(b, tc.overlayOpacity);
+    for (int i = 0; i < 4; ++i) putF32(b, tc.overlayColor[i]);
+    putStr(b, tc.text);
+    putStr(b, tc.font);
+    putStr(b, tc.name);
+
+    /* 注意：不 EmptyClipboard —— 位图那几份要留在同一个剪贴板里。 */
+    ScopedClipboard cb;
+    if (!cb.ok) return;
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)b.size());
+    if (!mem) return;
+    if (void* dst = ::GlobalLock(mem)) {
+        std::memcpy(dst, b.data(), b.size());
+        ::GlobalUnlock(mem);
+        if (::SetClipboardData(textLayerFormat(), mem)) return;
+    }
+    ::GlobalFree(mem);
+}
+
+bool getTextLayer(TextClip& out)
+{
+    ScopedClipboard cb;
+    if (!cb.ok) return false;
+    HANDLE h = ::GetClipboardData(textLayerFormat());
+    if (!h) return false;
+    const void* p = ::GlobalLock(h);
+    if (!p) return false;
+    const SIZE_T size = ::GlobalSize(h);
+    Reader r{static_cast<const uint8_t*>(p), (size_t)size};
+    const int32_t magic = r.i32();
+    const int32_t ver = r.i32();
+    bool ok = (uint32_t)magic == kTextLayerMagic && (uint32_t)ver == kTextLayerVer;
+    if (ok) {
+        out = TextClip{};
+        out.x = r.f32();
+        out.y = r.f32();
+        out.size = r.i32();
+        out.lineSpacing = r.f32();
+        out.opacity = r.f32();
+        for (int i = 0; i < 4; ++i) out.rgba[i] = r.u8();
+        for (int i = 0; i < 9; ++i) out.xf[i] = r.f32();
+        out.strokeOn = r.u8() != 0;
+        out.strokeWidth = r.f32();
+        out.strokePos = r.i32();
+        out.strokeOpacity = r.f32();
+        for (int i = 0; i < 4; ++i) out.strokeColor[i] = r.f32();
+        out.shadowOn = r.u8() != 0;
+        out.shadowDist = r.f32();
+        out.shadowSize = r.f32();
+        out.shadowAngle = r.f32();
+        out.shadowOpacity = r.f32();
+        for (int i = 0; i < 4; ++i) out.shadowColor[i] = r.f32();
+        out.overlayOn = r.u8() != 0;
+        out.overlayOpacity = r.f32();
+        for (int i = 0; i < 4; ++i) out.overlayColor[i] = r.f32();
+        out.text = r.str();
+        out.font = r.str();
+        out.name = r.str();
+        ok = r.ok;
+    }
+    ::GlobalUnlock(h);
+    return ok;
+}
+
 
 }
 }

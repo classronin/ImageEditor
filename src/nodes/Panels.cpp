@@ -38,6 +38,33 @@ static Color32 withAlpha(Color32 c, int a)
     return (c & 0x00FFFFFFu) | ((Color32)(a & 255) << 24);
 }
 
+/* 按像素宽度截断并补「...」，按 UTF-8 码点切，不会切出半个汉字。 */
+static std::string elideText(const std::string& s, float maxW)
+{
+    if (maxW <= 0.0f) return std::string();
+    if (textWidth(s) <= maxW) return s;
+    static const std::string ell = "...";
+    const float ew = textWidth(ell);
+    std::string out;
+    float acc = 0.0f;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char ch = (unsigned char)s[i];
+        std::size_t len = 1;
+        if (ch >= 0xF0) len = 4;
+        else if (ch >= 0xE0) len = 3;
+        else if (ch >= 0xC0) len = 2;
+        if (i + len > s.size()) break;
+        const std::string cp = s.substr(i, len);
+        const float cw = textWidth(cp);
+        if (acc + cw + ew > maxW) break;
+        out += cp;
+        acc += cw;
+        i += len;
+    }
+    return out + ell;
+}
+
+
 static void drawSelIcon(SkCanvas& c, SegIcon icon, const Rect& b, Color32 col)
 {
     const float k = 16.0f;
@@ -1025,16 +1052,50 @@ public:
 
     Size requestSize() const override { return Size{0, dims::tabH}; }
 
+    static constexpr int kMinTabW = 110;
+    static constexpr int kMaxTabW = 200; /* 文件名再长也不超过这么宽，多的用省略号 */
+    static constexpr int kGap = 4;
+    static constexpr int kPadX = 6;
+
+    int tabWidth(int i) const
+    {
+        if (i < 0 || i >= host_.tabCount()) return kMinTabW;
+        return std::clamp((int)textWidth(host_.tab(i).title) + 46, kMinTabW, kMaxTabW);
+    }
+
+    int tabOffset(int i) const
+    {
+        int x = 0;
+        for (int k = 0; k < i; ++k) x += tabWidth(k) + kGap;
+        return x;
+    }
+
+    int contentW() const
+    {
+        const int n = host_.tabCount();
+        if (n <= 0) return 0;
+        return tabOffset(n - 1) + tabWidth(n - 1);
+    }
+
+    int viewW() const { return std::max(0, frame_.w - 2 * kPadX); }
+
+    bool overflow() const { return contentW() > viewW(); }
+
+    float maxScroll() const { return (float)std::max(0, contentW() - viewW()); }
+    float scrollNow() const { return std::clamp(scroll_, 0.0f, maxScroll()); }
+
     Rect tabRect(int i) const
     {
-        int tx = frame_.x + 6;
-        for (int k = 0; k < i; ++k) tx += std::max(110, (int)textWidth(host_.tab(k).title) + 46) + 4;
-        const int w = std::max(110, (int)textWidth(host_.tab(i).title) + 46);
-        return Rect{tx, frame_.y + 2, w, frame_.h - 4};
+        const int tx = frame_.x + kPadX - (int)std::lround(scrollNow()) + tabOffset(i);
+        return Rect{tx, frame_.y + 2, tabWidth(i), frame_.h - 4};
     }
 
     int indexAt(float x, float y) const
     {
+        if (!frame_.contains((int)x, (int)y)) return -1;
+        /* 只认露在内容区里的那一段：滚出去的半个标签点不到。 */
+        const Rect view{frame_.x + kPadX, frame_.y, viewW(), frame_.h};
+        if (!view.contains((int)x, (int)y)) return -1;
         for (int i = 0; i < host_.tabCount(); ++i)
             if (tabRect(i).contains((int)x, (int)y)) return i;
         return -1;
@@ -1042,22 +1103,39 @@ public:
 
     void paint(SkCanvas& c) override
     {
+        syncScrollToActive();
         const Theme& t = theme();
         fill(c, frame_, t.panel);
         fill(c, Rect{frame_.x, frame_.bottom() - 1, frame_.w, 1}, t.border);
+        const Rect view{frame_.x + kPadX, frame_.y, viewW(), frame_.h};
+        c.save();
+        c.clipRect(SkRect::MakeLTRB((float)view.x, (float)frame_.y, (float)view.right(),
+                                    (float)frame_.bottom()));
         for (int i = 0; i < host_.tabCount(); ++i) {
             const std::string& title = host_.tab(i).title;
             const Rect r = tabRect(i);
+            if (r.right() < view.x || r.x > view.right()) continue;
             const bool active = i == host_.activeTabIndex();
             const bool dropTarget = i == host_.dropTabTarget();
             fill(c, r, active ? t.panelHi : (hoverTab_ == i ? t.hover : t.surface), 3.0f);
             if (dropTarget) stroke(c, r, t.accent, 2.0f, 3.0f);
-            drawText(c, (float)(r.x + 10), (float)(r.y + (r.h - (int)lineHeight()) / 2), active ? t.text : t.dim,
-                     title);
+            drawText(c, (float)(r.x + 10), (float)(r.y + (r.h - (int)lineHeight()) / 2),
+                     active ? t.text : t.dim, elideText(title, (float)(r.w - 34)));
             const bool closeHover = hoverTab_ == i && hoverClose_;
             drawText(c, (float)(r.right() - 18), (float)(r.y + (r.h - (int)lineHeight()) / 2),
                      closeHover ? t.accent : t.dim, "x");
         }
+        c.restore();
+    }
+
+    bool onWheel(const WheelEvent& e) override
+    {
+        if (!frame_.contains((int)e.pos.x, (int)e.pos.y)) return false;
+        if (!overflow()) return false;
+        /* 关键：wheel 的量纲是「格」（一格 = ±1），不是像素。一格 200px ≈ 一个标签。 */
+        const float d = e.dy != 0.0f ? e.dy : e.dx;
+        if (d == 0.0f) return false;
+        return scrollBy(d * 200.0f);
     }
 
     bool onPointer(const PointerEvent& e) override
@@ -1083,6 +1161,7 @@ public:
         }
         if (tab >= 0) {
             host_.selectTab(tab);
+            ensureActiveVisible();
             return true;
         }
         return true;
@@ -1097,10 +1176,54 @@ public:
         return true;
     }
 
+protected:
+    void onPlaced(const Rect& oldFrame, const Rect& oldClip) override
+    {
+        (void)oldFrame;
+        (void)oldClip;
+        scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
+    }
+
 private:
+    bool scrollBy(float dx)
+    {
+        const float next = std::clamp(scroll_ + dx, 0.0f, maxScroll());
+        if (std::abs(next - scroll_) < 0.01f) return false;
+        scroll_ = next;
+        hoverTab_ = -1;
+        hoverClose_ = false;
+        markDirty(frame_);
+        return true;
+    }
+
+    void ensureActiveVisible()
+    {
+        syncScrollToActive();
+        markDirty(frame_);
+    }
+
+    /* 把激活标签滚进视野；只改 scroll_ 不标脏，paint 里用。 */
+    void syncScrollToActive()
+    {
+        if (!overflow()) {
+            scroll_ = 0.0f;
+            return;
+        }
+        const int a = host_.activeTabIndex();
+        if (a < 0) return;
+        const int x0 = tabOffset(a);
+        const int x1 = x0 + tabWidth(a);
+        const int v0 = (int)std::lround(scroll_);
+        const int v1 = v0 + viewW();
+        if (x0 < v0) scroll_ = (float)x0;
+        else if (x1 > v1) scroll_ = (float)(x1 - viewW());
+        scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
+    }
+
     Host& host_;
     int hoverTab_ = -1;
     bool hoverClose_ = false;
+    float scroll_ = 0.0f;
 };
 
 class OptionsBarNode : public Node {

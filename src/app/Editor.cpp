@@ -19,6 +19,10 @@
 namespace ie {
 
 namespace {
+void copyTextLayerClip(const Layer& l);
+TextData textDataFromClip(const clipboard::TextClip& tc);
+void applyTextClipStyle(const clipboard::TextClip& tc, Layer& l);
+
 constexpr float kPi = 3.14159265358979f;
 
 bool sameTextData(const TextData& a, const TextData& b)
@@ -119,6 +123,8 @@ bool Editor::open(const std::string& path)
             if (!ora::load(path, doc)) {
                 return false;
             }
+            /* ora 是就地换掉文档内容，修订号不会自己跳，换一次身份让画布/面板知道换图了 */
+            doc.renewIdentity();
         } else {
             Image img;
             if (!imageio::load(path, img)) {
@@ -190,6 +196,7 @@ void Editor::copySelection()
 {
     const Layer* l = doc.activeLayer();
     if (!l) return;
+    const bool textOnly = l->kind == LayerKind::Text && !sel.active;
     const Rect r = selectionOrCanvas();
     Image out(r.w, r.h);
     uint8_t* dst = out.data();
@@ -215,13 +222,19 @@ void Editor::copySelection()
     copyOrigin_ = Vec2i{r.x, r.y};
     hasCopyOrigin_ = true;
     clipboard::setImage(out);
+    /* 文字层另外放一份原生加载荷：自己窗口里粘贴仍然是一段可编辑文字，
+       别的软件读不到这个私有格式，只会拿到上面那张位图。 */
+    if (textOnly) copyTextLayerClip(*l);
 }
 
 void Editor::cutSelection()
 {
-    if (!doc.activeLayer()) return;
+    const Layer* l = doc.activeLayer();
+    if (!l) return;
+    const bool textOnly = l->kind == LayerKind::Text && !sel.active;
     copySelection();
-    deleteSelection();
+    if (textOnly) deleteSelectedLayers();
+    else deleteSelection();
 }
 
 void Editor::deleteByKey()
@@ -239,6 +252,15 @@ void Editor::deleteSelection()
 {
     if (ft_.active) cancelFreeTransform();
     if (mw_.active) cancelMeshWarp();
+    if (!sel.active) {
+        /* 没有像素选区时，删「选中的文字层」= 删这一层，
+           不该把它降级成像素层再擦空（那样文字数据就没了）。 */
+        const Layer* a = doc.activeLayer();
+        if (a && a->kind == LayerKind::Text) {
+            deleteSelectedLayers();
+            return;
+        }
+    }
     Layer* l = editableLayer();
     if (!l || l->img.empty()) return;
     const Rect r = selectionOrCanvas();
@@ -276,12 +298,114 @@ bool imageHasVisiblePixels(const Image& img)
         if (((p[i] >> 24) & 0xffu) != 0) return true;
     return false;
 }
+
+void copyTextLayerClip(const Layer& l)
+{
+    if (l.kind != LayerKind::Text || l.text.text.empty()) return;
+    clipboard::TextClip tc;
+    tc.text = l.text.text;
+    tc.font = l.text.font;
+    tc.name = l.name;
+    tc.x = l.text.x;
+    tc.y = l.text.y;
+    tc.size = l.text.size;
+    tc.lineSpacing = l.text.lineSpacing;
+    tc.opacity = l.text.opacity;
+    tc.rgba[0] = l.text.color.r;
+    tc.rgba[1] = l.text.color.g;
+    tc.rgba[2] = l.text.color.b;
+    tc.rgba[3] = l.text.color.a;
+    float m[9];
+    l.textXf.get9(m);
+    for (int i = 0; i < 9; ++i) tc.xf[i] = m[i];
+    tc.strokeOn = l.style.strokeOn;
+    tc.strokeWidth = l.style.strokeWidth;
+    tc.strokePos = (int)l.style.strokePos;
+    tc.strokeOpacity = l.style.strokeOpacity;
+    for (int i = 0; i < 4; ++i) tc.strokeColor[i] = l.style.strokeColor[i];
+    tc.shadowOn = l.style.shadowOn;
+    tc.shadowDist = l.style.shadowDist;
+    tc.shadowSize = l.style.shadowSize;
+    tc.shadowAngle = l.style.shadowAngle;
+    tc.shadowOpacity = l.style.shadowOpacity;
+    for (int i = 0; i < 4; ++i) tc.shadowColor[i] = l.style.shadowColor[i];
+    tc.overlayOn = l.style.overlayOn;
+    tc.overlayOpacity = l.style.overlayOpacity;
+    for (int i = 0; i < 4; ++i) tc.overlayColor[i] = l.style.overlayColor[i];
+    clipboard::setTextLayer(tc);
+}
+
+TextData textDataFromClip(const clipboard::TextClip& tc)
+{
+    TextData td;
+    td.text = tc.text;
+    td.font = tc.font;
+    td.x = tc.x;
+    td.y = tc.y;
+    td.size = std::max(1, tc.size);
+    td.lineSpacing = tc.lineSpacing;
+    td.opacity = std::clamp(tc.opacity, 0.0f, 1.0f);
+    td.color = Color(tc.rgba[0], tc.rgba[1], tc.rgba[2], tc.rgba[3]);
+    return td;
+}
+
+void applyTextClipStyle(const clipboard::TextClip& tc, Layer& l)
+{
+    l.style.strokeOn = tc.strokeOn;
+    l.style.strokeWidth = tc.strokeWidth;
+    l.style.strokePos = (StrokePos)std::clamp(tc.strokePos, 0, 2);
+    l.style.strokeOpacity = tc.strokeOpacity;
+    for (int i = 0; i < 4; ++i) l.style.strokeColor[i] = tc.strokeColor[i];
+    l.style.shadowOn = tc.shadowOn;
+    l.style.shadowDist = tc.shadowDist;
+    l.style.shadowSize = tc.shadowSize;
+    l.style.shadowAngle = tc.shadowAngle;
+    l.style.shadowOpacity = tc.shadowOpacity;
+    for (int i = 0; i < 4; ++i) l.style.shadowColor[i] = tc.shadowColor[i];
+    l.style.overlayOn = tc.overlayOn;
+    l.style.overlayOpacity = tc.overlayOpacity;
+    for (int i = 0; i < 4; ++i) l.style.overlayColor[i] = tc.overlayColor[i];
+}
 }
 
 void Editor::paste()
 {
     if (ft_.active) cancelFreeTransform();
     if (mw_.active) cancelMeshWarp();
+
+    /* 剪贴板里带文字层（自己窗口里复制的文字）就贴回文字层：
+       位置、字号、行距、颜色、字体、变换与图层样式都随行，贴完仍可双击改字。 */
+    clipboard::TextClip tc;
+    if (clipboard::getTextLayer(tc) && !tc.text.empty()) {
+        int ox = (int)std::lround(tc.x);
+        int oy = (int)std::lround(tc.y);
+        for (const Layer& l2 : doc.layers) {
+            if (l2.kind != LayerKind::Text || l2.text.text != tc.text) continue;
+            if (std::abs((int)std::lround(l2.text.x) - ox) <= 1 &&
+                std::abs((int)std::lround(l2.text.y) - oy) <= 1) {
+                ox += 12; /* 原位再贴一次会完全重叠，错开一点才看得见 */
+                oy += 12;
+                break;
+            }
+        }
+        ox = std::clamp(ox, 1 - std::max(1, tc.size), std::max(0, doc.width - 1));
+        oy = std::clamp(oy, 0, std::max(0, doc.height - 1));
+        tc.x = (float)ox;
+        tc.y = (float)oy;
+        hist.record(doc, sel, "粘贴文字");
+        const int idx = doc.addTextLayer(textDataFromClip(tc), tc.name.empty() ? "文字" : tc.name);
+        if (idx >= 0) {
+            Layer& nl = doc.layers[(size_t)idx];
+            applyTextClipStyle(tc, nl);
+            nl.textXf.set9(tc.xf);
+            doc.refreshTextLayer(idx);
+            doc.active = idx;
+            doc.markDirty(doc.layerVisualBounds(idx), idx);
+        }
+        afterEdit("已粘贴");
+        return;
+    }
+
     Image img;
     if (!clipboard::getImage(img) || img.empty()) {
         return;
@@ -2292,7 +2416,7 @@ static double steadyMs()
     return duration_cast<duration<double, std::milli>>(steady_clock::now().time_since_epoch()).count();
 }
 
-void Editor::transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner)
+void Editor::transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner, bool anchorCorner)
 {
     if (!ft_.active) return;
     ft_.grab = grab;
@@ -2300,6 +2424,7 @@ void Editor::transformBeginGrab(int grab, const Vec2f& pt, bool freeCorner)
     ft_.dragStart = ft_.xf;
     ft_.dragging = true;
     ft_.lastQuadMs = 0.0;
+    ft_.anchorCorner = anchorCorner && grab >= 1 && grab <= 8;
     ft_.freeCorner = freeCorner && !ft_.isText && ft_.entries.size() == 1 && grab >= 1 && grab <= 4;
     if (ft_.freeCorner) {
         ft_.freeCornerIdx = grab - 1;
@@ -2361,23 +2486,60 @@ void Editor::transformUpdateGrab(const Vec2f& cur, bool shift)
             maxScale = (float)std::max(0.05, lim);
         }
         float sx = n.sx, sy = n.sy;
-        switch (ft_.grab) {
-        case 1: sx = -lx / hw; sy = -ly / hh; break;
-        case 2: sx = lx / hw; sy = -ly / hh; break;
-        case 3: sx = lx / hw; sy = ly / hh; break;
-        case 4: sx = -lx / hw; sy = ly / hh; break;
-        case 5: sy = -ly / hh; break;
-        case 6: sx = lx / hw; break;
-        case 7: sy = ly / hh; break;
-        case 8: sx = -lx / hw; break;
+        /* 锚定对角：以拖动开始时的几何把对角（或对边）钉死，指针相对锚点量出缩放 */
+        float anchorX = n.cx, anchorY = n.cy;
+        int kx = 0, ky = 0;
+        if (ft_.anchorCorner) {
+            kx = (ft_.grab == 2 || ft_.grab == 3 || ft_.grab == 6) ? 1
+                 : (ft_.grab == 1 || ft_.grab == 4 || ft_.grab == 8) ? -1
+                                                                   : 0;
+            ky = (ft_.grab == 3 || ft_.grab == 4 || ft_.grab == 7) ? 1
+                 : (ft_.grab == 1 || ft_.grab == 2 || ft_.grab == 5) ? -1
+                                                                   : 0;
+            const float axL = -(float)kx * hw * st.sx;
+            const float ayL = -(float)ky * hh * st.sy;
+            const float cr = std::cos(st.rot), sr = std::sin(st.rot);
+            anchorX = st.cx + axL * cr - ayL * sr;
+            anchorY = st.cy + axL * sr + ayL * cr;
+            const float vx = cur.x - anchorX, vy = cur.y - anchorY;
+            const float lxA = c * vx - s * vy;
+            const float lyA = s * vx + c * vy;
+            sx = kx != 0 ? lxA / ((float)kx * 2.0f * hw) : st.sx;
+            sy = ky != 0 ? lyA / ((float)ky * 2.0f * hh) : st.sy;
+        } else {
+            switch (ft_.grab) {
+            case 1: sx = -lx / hw; sy = -ly / hh; break;
+            case 2: sx = lx / hw; sy = -ly / hh; break;
+            case 3: sx = lx / hw; sy = ly / hh; break;
+            case 4: sx = -lx / hw; sy = ly / hh; break;
+            case 5: sy = -ly / hh; break;
+            case 6: sx = lx / hw; break;
+            case 7: sy = ly / hh; break;
+            case 8: sx = -lx / hw; break;
+            }
         }
         if (!shift && ft_.grab >= 1 && ft_.grab <= 4) {
             const float uni = std::max(std::abs(sx), std::abs(sy));
-            sx = uni;
-            sy = uni;
+            /* 角点等比缩放也保留各轴自己的符号：拖过对边就是翻转（PS 的手感） */
+            sx = uni * (sx < 0.0f ? -1.0f : 1.0f);
+            sy = uni * (sy < 0.0f ? -1.0f : 1.0f);
         }
-        n.sx = std::clamp(sx, 0.05f, maxScale);
-        n.sy = std::clamp(sy, 0.05f, maxScale);
+        /* 允许负缩放：绝对值最小到「1px 宽/高」，过零点即翻转，不是直接夹死 */
+        const float minSx = 1.0f / std::max(1.0f, hw * 2.0f);
+        const float minSy = 1.0f / std::max(1.0f, hh * 2.0f);
+        const auto clampSigned = [](float v, float lo, float hi) {
+            return (v < 0.0f ? -1.0f : 1.0f) * std::clamp(std::abs(v), lo, hi);
+        };
+        n.sx = clampSigned(sx, minSx, maxScale);
+        n.sy = clampSigned(sy, minSy, maxScale);
+        if (ft_.anchorCorner) {
+            /* 锚点不动 → 中心跟着新宽度走 */
+            const float ox = (float)kx * hw * n.sx;
+            const float oy = (float)ky * hh * n.sy;
+            const float cr = std::cos(n.rot), sr = std::sin(n.rot);
+            n.cx = anchorX + ox * cr - oy * sr;
+            n.cy = anchorY + ox * sr + oy * cr;
+        }
         break;
     }
     }

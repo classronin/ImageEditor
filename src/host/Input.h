@@ -16,7 +16,8 @@ struct PointerEvent {
 
 struct WheelEvent {
     Vec2f pos{0, 0};
-    float dy = 0.0f;
+    float dy = 0.0f; /* 单位是「格」（Windows 一格 = ±1），不是像素 */
+    float dx = 0.0f; /* 横向滚轮/倾斜滚轮，同样按格 */
     bool ctrl = false, shift = false, alt = false;
 };
 

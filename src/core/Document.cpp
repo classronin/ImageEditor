@@ -12,6 +12,7 @@
 #include "include/core/SkColorFilter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -54,6 +55,23 @@ void Document::ensureCache()
     if (cache_.width() != width || cache_.height() != height) cache_.reset(width, height);
 }
 
+namespace {
+
+std::atomic<int> gDocRevSerial{1};
+
+int nextDocRevSerial()
+{
+    return gDocRevSerial.fetch_add(1);
+}
+
+}
+
+void Document::renewIdentity()
+{
+    revision_ = nextDocRevSerial();
+    structureRev_ = revision_;
+}
+
 void Document::createEmpty(int w, int h, Color bg)
 {
     width = std::max(1, w);
@@ -71,6 +89,7 @@ void Document::createEmpty(int w, int h, Color bg)
     selIds.clear();
 
     ensureCache();
+    renewIdentity();
     markAllDirty();
 }
 
@@ -90,6 +109,7 @@ void Document::adopt(int w, int h, Image image, std::string name)
     selIds.clear();
 
     ensureCache();
+    renewIdentity();
     markAllDirty();
 }
 
