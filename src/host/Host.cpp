@@ -515,8 +515,23 @@ void Host::syncTextInput()
 {
     if (!system_ || !window_) return;
 
+    /* 客户端坐标下的文本光标：画布内文字会话走视图变换，对话框/面板里的输入框
+       直接给出自己的光标框。两者都要开输入法，否则保存对话框里打不出中文。 */
+    Rect client;
+    bool on = false;
     Rect caret;
-    const bool on = !tabs_.empty() && tool().caretImageRect(ed(), caret);
+    if (!tabs_.empty() && tool().caretImageRect(ed(), caret)) {
+        const Editor& e = ed();
+        const Vec2f clientTop = e.view.toScreen((float)caret.x, (float)caret.y, e.doc.width, e.doc.height);
+        const Vec2f clientBottom =
+            e.view.toScreen((float)caret.x, (float)(caret.y + caret.h), e.doc.width, e.doc.height);
+        const float lineH = std::max(1.0f, clientBottom.y - clientTop.y);
+        client = Rect{(int)std::floor(clientTop.x), (int)std::floor(clientTop.y),
+                      (int)std::floor(clientBottom.x - clientTop.x), (int)std::floor(lineH)};
+        on = true;
+    } else if (focus_ && focus_->textCaretRect(client)) {
+        on = true;
+    }
 
     if (!on) {
         if (imeOn_) {
@@ -530,30 +545,21 @@ void Host::syncTextInput()
         return;
     }
 
-    const Editor& e = ed();
-    const Vec2f clientTop = e.view.toScreen((float)caret.x, (float)caret.y, e.doc.width, e.doc.height);
-    const Vec2f clientBottom =
-        e.view.toScreen((float)caret.x, (float)(caret.y + caret.h), e.doc.width, e.doc.height);
-    const float lineH = std::max(1.0f, clientBottom.y - clientTop.y);
-
+    const int lineH = std::max(1, client.h);
     const Size v = viewSize();
-    const int cx = std::clamp((int)std::floor(clientTop.x), 2, std::max(2, v.w - 2));
-    const int cy = std::clamp((int)std::floor(clientBottom.y), 2, std::max(2, v.h - 2));
     const gfx::Point screen =
-        window_->pointToScreen(gfx::Point(cx, std::clamp((int)std::floor(clientTop.y), 2, std::max(2, v.h - 2))));
+        window_->pointToScreen(gfx::Point(std::clamp(client.x, 2, std::max(2, v.w - 2)),
+                                          std::clamp(client.y + lineH, 2, std::max(2, v.h - 2))));
 
     const bool changed = !imeOn_ || screen.x != imeX_ || screen.y != imeY_;
     const bool composing = imeComposingNow();
     if (changed || composing) {
         if (changed) system_->setTextInput(true, screen);
-        placeImeWindows(imeWindowForm((int)std::floor(clientTop.x), (int)std::floor(clientTop.y),
-                                      (int)std::floor(clientBottom.x - clientTop.x),
-                                      (int)std::floor(lineH), (int)v.w, (int)v.h));
+        placeImeWindows(imeWindowForm(client.x, client.y, client.w, lineH, (int)v.w, (int)v.h));
         imeOn_ = true;
         imeX_ = screen.x;
         imeY_ = screen.y;
     }
-    (void)cy;
 }
 
 void Host::placeImeWindows(const ImeWindowForm& f)

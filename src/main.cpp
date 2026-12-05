@@ -3126,6 +3126,83 @@ int runSelfTest()
               "crop-shift: Shift 拖出的裁剪框是正方形（应用后画布 90×90）");
     }
 
+    {
+        const std::string fpCT = textFontPath();
+        if (!fpCT.empty()) {
+            Editor e;
+            e.newDocument(400, 300, Color(255, 255, 255, 255));
+            TextData t;
+            t.text = "文字";
+            t.x = 60.0f;
+            t.y = 80.0f;
+            t.size = 36;
+            t.color = Color(0, 0, 0, 255);
+            e.doc.addTextLayer(t, "文字");
+            int idx = -1;
+            for (int i = 0; i < (int)e.doc.layers.size(); ++i)
+                if (e.doc.layers[(size_t)i].kind == LayerKind::Text) idx = i;
+            e.doc.syncTextLayers();
+            const Rect b0 = e.doc.layerContentBounds(idx);
+            const float tx0 = e.doc.layers[(size_t)idx].text.x;
+            const float ty0 = e.doc.layers[(size_t)idx].text.y;
+            e.doc.resizeCanvas(360, 260, -20, -30);
+            e.doc.syncTextLayers();
+            const Rect b1 = e.doc.layerContentBounds(idx);
+            char lb[280];
+            std::snprintf(lb, sizeof lb,
+                          "crop-text: 裁切后文字层跟着平移 文字坐标=(%.1f,%.1f) 墨迹=(%d,%d,%d,%d)",
+                          e.doc.layers[(size_t)idx].text.x, e.doc.layers[(size_t)idx].text.y, b1.x, b1.y, b1.w,
+                          b1.h);
+            check(std::fabs(e.doc.layers[(size_t)idx].text.x - (tx0 - 20.0f)) < 0.01f &&
+                      std::fabs(e.doc.layers[(size_t)idx].text.y - (ty0 - 30.0f)) < 0.01f && b1.x == b0.x - 20 &&
+                      b1.y == b0.y - 30,
+                  lb);
+        }
+    }
+
+    {
+        const std::string fpCT2 = textFontPath();
+        if (!fpCT2.empty()) {
+            Editor e;
+            e.newDocument(400, 300, Color(255, 255, 255, 255));
+            TextData t;
+            t.text = "文字";
+            t.x = 60.0f;
+            t.y = 80.0f;
+            t.size = 36;
+            t.color = Color(0, 0, 0, 255);
+            e.doc.addTextLayer(t, "变形文字");
+            int idx = -1;
+            for (int i = 0; i < (int)e.doc.layers.size(); ++i)
+                if (e.doc.layers[(size_t)i].kind == LayerKind::Text) idx = i;
+            SkMatrix xf;
+            xf.setRotate(25.0f, 100.0f, 100.0f);
+            e.doc.layers[(size_t)idx].textXf = xf;
+            e.doc.syncTextLayers();
+            const SkRect b0 = e.doc.layerDrawBounds(idx);
+            const float tx0 = e.doc.layers[(size_t)idx].text.x;
+            const float ty0 = e.doc.layers[(size_t)idx].text.y;
+            e.doc.resizeCanvas(360, 260, -20, -30);
+            e.doc.syncTextLayers();
+            const SkRect b1 = e.doc.layerDrawBounds(idx);
+            const int dxb = (int)std::lround(b1.x() - b0.x());
+            const int dyb = (int)std::lround(b1.y() - b0.y());
+            char lb2[300];
+            std::snprintf(lb2, sizeof lb2,
+                          "crop-text: 转过 25° 的文字层也只平移一次 位移=(%d,%d) 基准坐标动没动=%d 墨迹=(%.1f,%.1f)",
+                          dxb, dyb,
+                          (std::fabs(e.doc.layers[(size_t)idx].text.x - tx0) < 0.01f &&
+                           std::fabs(e.doc.layers[(size_t)idx].text.y - ty0) < 0.01f)
+                              ? 0
+                              : 1,
+                          b1.x(), b1.y());
+            check(dxb == -20 && dyb == -30 &&
+                      std::fabs(e.doc.layers[(size_t)idx].text.x - tx0) < 0.01f &&
+                      std::fabs(e.doc.layers[(size_t)idx].text.y - ty0) < 0.01f,
+                  lb2);
+        }
+    }
+
 
     {
         Editor pe;
@@ -6132,6 +6209,40 @@ int runSelfTest()
         check((corner & 0xff000000u) == 0,
               "modal: 对话框之外不再压黑（遮罩是透明的，不改变画布观感）");
         check((panelPx & 0xff000000u) != 0, "modal: 面板本身照常不透明地画出来");
+    }
+    {
+        ie::Host host;
+        host.ed().newDocument(64, 48, ie::Color(255, 255, 255, 255));
+        auto dlg = ie::ui::makeSaveDialog(host, -1, std::string());
+        const int W = 640, H = 400;
+        dlg->place(ie::Rect{0, 0, W, H}, ie::Rect{0, 0, W, H});
+        ie::Rect caret0;
+        const bool idleOn = dlg->textCaretRect(caret0);
+        ie::PointerEvent pe;
+        pe.pos = ie::Vec2f{260.0f, 187.0f};
+        pe.pressed = true;
+        pe.down = true;
+        dlg->onPointer(pe);
+        pe.pressed = false;
+        pe.down = true;
+        dlg->onPointer(pe);
+        pe.down = false;
+        pe.released = true;
+        dlg->onPointer(pe);
+        ie::Rect caret1;
+        const bool on1 = dlg->textCaretRect(caret1);
+        ie::KeyEvent ke;
+        ke.pressed = true;
+        ke.scancode = 0;
+        ke.unicode = 0x5B57;
+        dlg->onKey(ke);
+        ie::Rect caret2;
+        const bool on2 = dlg->textCaretRect(caret2);
+        char imeLb[240];
+        std::snprintf(imeLb, sizeof imeLb,
+                      "ime-dialog: 保存对话框文本框开输入法 空闲=%d 点中=%d 光标=(%d,%d,%d,%d) 打中文后光标x=%d", idleOn,
+                      on1, caret1.x, caret1.y, caret1.w, caret1.h, caret2.x);
+        check(!idleOn && on1 && on2 && caret2.x > caret1.x + 4 && caret1.w == 1 && caret1.h >= 4, imeLb);
     }
     {
         ie::Host host;

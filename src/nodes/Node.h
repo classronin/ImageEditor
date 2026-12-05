@@ -45,6 +45,12 @@ public:
     virtual bool onWheel(const WheelEvent&) { return false; }
     virtual bool onKey(const KeyEvent&) { return false; }
     virtual bool editingText() const { return false; }
+    /* 正在编辑的文本光标，客户端坐标：Host 据此打开输入法并摆放候选窗 */
+    virtual bool textCaretRect(Rect& out) const
+    {
+        (void)out;
+        return false;
+    }
     virtual bool swallowsOutsidePress() const { return false; }
     virtual int barMenuIndex() const { return -1; }
     virtual bool onDropFile(const std::string& path, float x, float y) { (void)path;(void)x;(void)y; return false; }

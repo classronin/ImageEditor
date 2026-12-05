@@ -161,6 +161,21 @@ public:
     bool focusable() const override { return true; }
     bool swallowsOutsidePress() const override { return true; }
 
+    /* 行内文本框正在编辑时的光标框（客户端坐标），Host 用它打开输入法与摆放候选窗 */
+    bool textCaretRect(Rect& out) const override
+    {
+        if (editing_ < 0 || editing_ >= (int)rows_.size()) return false;
+        const Row& row = rows_[(size_t)editing_];
+        if (row.kind != RText || !row.s) return false;
+        const Rect bx = ctrlRect(rowRect(editing_));
+        const std::string& txt = *row.s;
+        float cx = caretPixelX(txt, (float)(bx.x + 6), utf8::snap(txt, sel.caret));
+        if (cx > (float)bx.right() - 2) cx = (float)bx.right() - 2;
+        if (cx < (float)bx.x + 1) cx = (float)bx.x + 1;
+        out = Rect{(int)cx, bx.y + 2, 1, std::max(4, bx.h - 4)};
+        return true;
+    }
+
     void paint(SkCanvas& c) override
     {
         const Theme& t = theme();

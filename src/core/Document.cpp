@@ -907,6 +907,20 @@ void Document::resizeCanvas(int nw, int nh, int ox, int oy)
     if (!imageSizeAllowed(nw, nh)) return;
 
     for (auto& l : layers) {
+        /* 文字层的位置不只在 l.x/l.y 里：单位 textXf 时看 text.x/text.y，非单位时看 textXf 自身，
+           refreshTextLayer 每次都按它们重算。只挪 l.x/l.y 会被下一次刷新画回原位；
+           而两边一起挪会让已变形（转过/缩过）的文字平移两次、越裁越偏。 */
+        if (l.kind == LayerKind::Text) {
+            if (l.textXf.isIdentity()) {
+                l.text.x += (float)ox;
+                l.text.y += (float)oy;
+            } else {
+                SkMatrix t;
+                t.setTranslate((float)ox, (float)oy);
+                l.textXf = SkMatrix::Concat(t, l.textXf);
+            }
+            textDirty_ = true;
+        }
         l.x += ox;
         l.y += oy;
     }
